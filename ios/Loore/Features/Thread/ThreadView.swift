@@ -800,7 +800,15 @@ private struct FocalCard: View {
             let display = split?.before ?? text
             // A tick above the card (or an errand's parts) edits the whole entry, so it counts over it.
             let displayOffset = display == node.content ? nil : ProposalParser.beforeOffset(display, in: node.content)
-            if !showProposal || !display.isEmpty {
+            if let parts = node.interrupted, !showProposal {
+                // Its two parts are texts of their own, so nothing in them is ticked.
+                InterruptedAnswerView(parts: parts) { text, style in
+                    QuotedContentView(content: text, quotes: model.quotes,
+                                      contextArtifacts: node.systemPrompt.contextArtifacts,
+                                      artifactsForOwner: model.artifactsForOwner, nodeId: node.id,
+                                      style: style)
+                }
+            } else if !showProposal || !display.isEmpty {
                 QuotedContentView(
                     content: display, quotes: model.quotes, contextArtifacts: node.systemPrompt.contextArtifacts,
                     artifactsForOwner: model.artifactsForOwner, nodeId: node.id,

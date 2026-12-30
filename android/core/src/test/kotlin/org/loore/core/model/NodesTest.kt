@@ -28,6 +28,39 @@ class NodesTest {
         assertEquals(2, node.children.first().descendantCount)
     }
 
+    /** `interrupted`: in the entry, above it, below it, in its status and in a quote of it. */
+    @Test
+    fun anAnswerThatWasSpokenOver() {
+        val parts = """{"said": "I hear you.", "line": "You spoke here. Loore didn't say the rest:", "rest": "- [ ] Sleep"}"""
+        val answer = """"content": "I hear you.\n- [ ] Sleep", "node_type": "llm", "interrupted": $parts"""
+        val node = NodeDetail.parse("""{"id": 2, $answer, "ancestors": [{"id": 1, $answer}], "children": [{"id": 3, $answer, "children": []}]}""")
+        val expected = SpokenOver("I hear you.", "You spoke here. Loore didn't say the rest:", "- [ ] Sleep")
+        assertEquals(expected, node.spokenOver)
+        assertEquals("copying and editing have all of it", "I hear you.\n- [ ] Sleep", node.content)
+        assertEquals(expected, node.ancestors[0].spokenOver)
+        assertEquals(expected, node.children[0].spokenOver)
+        assertEquals("a card shows what was said", "I hear you.", expected.saidOnly)
+        assertEquals(expected, LLMStatus.from(org.loore.core.json.LooreJson.parseObject("""{"node_id": 2, $answer}""")).spokenOver)
+
+        val nothing = SpokenOver("", "You spoke before Loore did. It would have said:", "All of it.")
+        assertEquals("You spoke before Loore did.", nothing.saidOnly)
+        assertEquals("Loore didn't say this.", SpokenOver("", "Loore didn't say this:", "More.").saidOnly)
+        for (none in listOf(""""interrupted": null""", """"llm_model": "m"""")) {
+            assertNull(NodeDetail.parse("""{"id": 2, "content": "All.", $none}""").spokenOver)
+        }
+    }
+
+    @Test
+    fun aQuoteOfAnAnswerThatWasSpokenOver() {
+        fun quote(said: String, rest: String) = QuotedNode(1, content = said + rest, spokenOver = SpokenOver(said, "Line:", rest))
+        assertEquals("Said.", quote("Said.", "Rest.").excerpt)
+        assertEquals(SpokenOver("Said.", "Line:", "r".repeat(250) + "..."), quote("Said.", "r".repeat(300)).parts)
+        val long = quote("s".repeat(251), "Rest.")
+        assertNull("what was said fills the card", long.parts)
+        assertEquals("s".repeat(250) + "...", long.excerpt)
+        assertEquals("nothing was said: the whole answer", "Rest.", quote("", "Rest.").excerpt)
+    }
+
     @Test
     fun treeVariants() {
         val json = """

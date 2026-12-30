@@ -3,8 +3,11 @@ package org.loore.core.voice
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.Flow
 import org.loore.core.audio.ChunkUploader
+import org.loore.core.audio.PcmSource
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
+import org.loore.core.call.CallAlong
+import org.loore.core.call.CallOutcome
 import org.loore.core.feature.ToolApproval
 import org.loore.core.model.GleanSources
 import org.loore.core.model.LLMStatus
@@ -153,6 +156,15 @@ interface VoiceRecording {
      */
     fun releaseHeldChunks(firstChunkIndex: Int)
 
+    /**
+     * A live conversation goes on along with it (docs/LIVE-CALL.md) and writes the words
+     * down: the server only keeps the sound of the chunks sent from now on.
+     */
+    var storeOnly: Boolean
+
+    /** The chunk ends here, and the next one begins: its number. All that was recorded so far is in the ones before. */
+    fun cut(): Int
+
     /** Person's pause: flushes the current segment; capture keeps the session alive. */
     fun pause()
 
@@ -181,9 +193,19 @@ interface VoiceRecording {
      * queued with the others, nothing is finalized. Free for a new recording at
      * once; the result says what became of the session, which is let go
      * ([letGo]) unless a recorder on this phone opened it again meanwhile.
-     * One with nothing worth keeping goes to [discard] instead.
+     * One with nothing worth keeping goes to [discard] instead. Not [offered]:
+     * it is not let go of yet; the live conversation it ran along with says
+     * later whether something of it is to be offered ([offer]) or not ([forget]).
      */
-    fun leave(discard: suspend (String) -> Unit): Deferred<RecordingLeft>
+    fun leave(offered: Boolean = true, discard: suspend (String) -> Unit): Deferred<RecordingLeft>
+
+    /**
+     * What is left of the recording of a live conversation can be offered: the
+     * rest is sent, then the session is released on the server, also when
+     * nothing of it is on the phone any more. Returns once that is done, or
+     * can't be now.
+     */
+    suspend fun offer(sessionId: String)
 
     /**
      * Stopped, but not finalized: what is left is sent, then the session is
@@ -202,6 +224,72 @@ interface VoiceRecording {
 
     /** The recording's transcription stream said that another device went on with it (#388). */
     fun continuedElsewhere()
+}
+
+/**
+ * The live conversation of a recording (docs/LIVE-CALL.md), as the turn sees it (live: the
+ * app's `CallController`). The recording is the turn's; the conversation listens along, and
+ * whatever happens to it, the recording goes on.
+ */
+interface VoiceLive {
+    /** This account speaks live with Loore. */
+    val isOffered: Boolean
+
+    /** The microphone is the conversation's: also when the recording goes on without it. */
+    val hasMicrophone: Boolean
+
+    /** The newest node of the thread has changed. */
+    var onNode: ((Int) -> Unit)?
+
+    /** It is over: with the answer to Stop, without one, or the recording goes on alone. */
+    var onOver: ((CallOutcome) -> Unit)?
+
+    /** The recording that goes on alone lost its microphone to another app (true), or could have it again. */
+    var onTaken: ((Boolean) -> Unit)?
+
+    /** The recording that goes on alone lost its headset. */
+    var onHeadsetLost: (() -> Unit)?
+
+    /** Stop was pressed just as Loore began to speak: the microphone is off, and this answer is said to its end. */
+    val isSayingLast: Boolean
+
+    /** The sign-in is over: nothing more is sent for this account, and what [takeKept] did not take is gone. */
+    fun signedOut()
+
+    /** That answer is over, and something is still to be answered ([onOver] follows). */
+    var onSaidLast: (() -> Unit)?
+
+    /**
+     * In the press on Record: takes the phone's sound and asks the server, whose answer is
+     * not waited for. False: the phone doesn't give it, and the recording is all there is.
+     */
+    fun press(nodeId: Int?): Boolean
+
+    /** It records: the conversation listens along. [entry]: "glean" for a thread started from the Glean card. */
+    fun open(along: CallAlong, nodeId: Int?, entry: String?)
+
+    /**
+     * "Stop", before the server has opened the recording: the microphone goes off, and
+     * what was said since the press on Record is kept for [open].
+     */
+    fun stopEarly()
+
+    /**
+     * The screen is left before the server has opened the recording: the microphone goes
+     * off, and what was heard since the press on Record is handed over. Null: too little
+     * to keep, as for a recording that was left.
+     */
+    fun takeKept(): PcmSource?
+
+    /** "Stop". False: there is no conversation (any more), and Stop is the recording's. */
+    fun stop(): Boolean
+    fun mute(on: Boolean)
+
+    /** "Continue", after another app had the microphone. Throws while it still has it. */
+    fun takeBack()
+
+    /** Nothing records any more, or the screen is left: what has no answer yet goes out. */
+    fun reset()
 }
 
 /** The queue player as the turn sees it (live: the app's chunk queue player). */
@@ -240,6 +328,12 @@ interface VoiceAudio {
 
     /** Routes and focuses audio for recording; throws when it cannot. */
     fun activateForRecording()
+
+    /**
+     * As [activateForRecording], for a recording whose microphone is the live
+     * conversation's ([VoiceLive.press] takes it).
+     */
+    fun activateForLive()
 
     /** Routes audio for a reply (a resumed reply, nothing recorded). */
     fun activateForReply()

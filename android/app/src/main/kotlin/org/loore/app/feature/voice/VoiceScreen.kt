@@ -55,7 +55,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -70,10 +69,12 @@ import org.loore.app.feature.write.GleanLine
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.RecordingOffer
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.feature.ProposalParser
 import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.ToolCallMeta
+import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.ChapterTitle
 import org.loore.core.voice.InterruptedDraft
 import org.loore.core.voice.VoiceAIBlock
@@ -105,8 +106,12 @@ data class VoiceScreenState(
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
     val atEnd: Boolean = false,
-    val offersCall: Boolean = false,
+    /** What was said without a recording on the server and still waits on this phone. */
+    val waiting: List<UnopenedRecordings.Waiting> = emptyList(),
 )
+
+/** The screen while an account that speaks live records ([LiveRecording], which the app passes in). */
+typealias LiveRecordingSlot = @Composable (turn: VoiceTurnController.Snapshot, question: String?) -> Unit
 
 /** What stands under the player for the reply, which the app passes in: the thread page's proposal card, an errand's offer. */
 typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCallsMeta: List<ToolCallMeta>?) -> Unit
@@ -127,6 +132,7 @@ typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCal
 fun VoiceScreen(
     model: VoiceScreenModel,
     inputLevel: StateFlow<Float>,
+    live: LiveRecordingSlot = { _, _ -> },
     proposal: VoiceProposalSlot = { _, _, _ -> },
     errand: VoiceProposalSlot = { _, _, _ -> },
 ) {
@@ -138,6 +144,7 @@ fun VoiceScreen(
     val level by inputLevel.collectAsState()
     val approvals by model.approvals.model.state.collectAsState()
     val gleanWaiting by model.gleanWaiting.collectAsState()
+    val waiting by model.waiting.collectAsState()
     val scope = rememberCoroutineScope()
 
     DisposableEffect(model) {
@@ -163,9 +170,9 @@ fun VoiceScreen(
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
-        offersCall = user.let { model.offersCall },
+        waiting = waiting.filter { it.account != null && it.account == user?.id },
     )
-    VoiceScreenContent(state, model, level, proposal, errand)
+    VoiceScreenContent(state, model, level, live, proposal, errand)
 
     // Changes waiting for approval (2026-11-12): the thread screen's dialog,
     // without "Later" and not dismissed by a tap outside, since no new turn
@@ -181,10 +188,19 @@ fun VoiceScreenContent(
     state: VoiceScreenState,
     model: VoiceScreenModel,
     level: Float,
+    live: LiveRecordingSlot = { _, _ -> },
     proposal: VoiceProposalSlot = { _, _, _ -> },
     errand: VoiceProposalSlot = { _, _, _ -> },
 ) {
     val c = Loore.colors
+    if (state.turn.phase == Phase.RECORDING && (state.turn.isLive || state.turn.alone != null)) {
+        val user by model.user.collectAsState()
+        Box(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
+            live(state.turn, remember(state.turn, user) { model.prompt(state.turn) }?.text)
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 20.dp)) { TextModeButton(model) }
+        }
+        return
+    }
     val large = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
         val viewport = maxHeight
@@ -233,6 +249,39 @@ private fun ColumnScope.PhaseContent(
         phase == Phase.RECORDING -> RecordingPhase(state, model, level)
         phase == Phase.PROCESSING -> ProcessingPhase(model)
         else -> PlaybackPhase(state, model, proposal, errand)
+    }
+    if (state.screen.ready && phase == Phase.READY) state.waiting.forEach { key(it.name) { WaitingRecording(it, model) } }
+}
+
+/** What was said before a recording was open and the server does not have yet ([UnopenedRecordings]); Record stays usable above it. */
+@Composable
+private fun WaitingRecording(waiting: UnopenedRecordings.Waiting, model: VoiceScreenModel) {
+    val c = Loore.colors
+    Column(
+        Modifier.padding(top = 40.dp).widthIn(max = 320.dp).testTag("voice.waiting"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            UnopenedRecordings.WAITING_TITLE,
+            style = LooreType.serif(16f, FontWeight.Light, italic = true),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            "${LooreDateFormat.dateTime(waiting.saidAt)} · ${AudioTimeFormat.recording(waiting.seconds)}",
+            style = LooreType.sans(13.6f, FontWeight.Light),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            waiting.refusal ?: UnopenedRecordings.UNREACHED_MESSAGE,
+            style = LooreType.sans(13.6f, FontWeight.Light),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        RecoveryButton("Discard", accent = false, tag = "voice.waiting.discard") { model.discard(waiting) }
     }
 }
 
@@ -302,9 +351,6 @@ private fun RecordControl(state: VoiceScreenState, model: VoiceScreenModel) {
             ) { RecordGlyph(enabled = state.online && !turn.approvalWaiting) }
             ApprovalLine(state, model)
             GleanButton(state, model)
-            if (state.offersCall) {
-                StartCallLink(state.online && !turn.isGleaning && !turn.approvalWaiting, model::startCall)
-            }
         }
         turn.isPaused && !turn.isStopping -> {
             VoiceRoundButton("Resume recording", "voice.resume", onClick = model.voice::resumeRecording) {
@@ -613,27 +659,6 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
                 model::refreshGleanWaiting, model::chooseGleanSource, Modifier.width(48.dp).testTag("voice.gleanSource"),
             )
         }
-    }
-}
-
-/** A live call instead of recording turns (`docs/LIVE-CALL.md`). Off where Record is. */
-@Composable
-private fun StartCallLink(enabled: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .padding(top = 20.dp)
-            .alpha(if (enabled) 1f else 0.5f)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp)
-            .testTag("voice.startCall"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            "Start a call",
-            style = LooreType.sans(14.4f, FontWeight.Light).copy(textDecoration = TextDecoration.Underline),
-            color = Loore.colors.textSecondary,
-        )
     }
 }
 

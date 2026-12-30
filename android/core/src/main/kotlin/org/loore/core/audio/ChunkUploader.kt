@@ -118,6 +118,9 @@ class ChunkUploader(
         const val DIGEST_MISMATCH_CODE = "digest_mismatch"
         const val DISCARDED_CODE = "session_discarded"
         const val SESSION_NOT_FOUND_CODE = "session_not_found"
+
+        /** 400: the recording is over on the server (completed or failed), and takes no more. */
+        const val SESSION_NOT_ACTIVE_CODE = "session_not_active"
         const val LONGEST_RECORDING_MESSAGE =
             "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."
         const val LIMIT_MESSAGE = "This recording is larger than Loore accepts. Everything before this part is saved."
@@ -169,6 +172,7 @@ class ChunkUploader(
                         val detail = json.string("detail") ?: "unknown parse error"
                         AttemptResult.Fatal("Your audio recording could not be processed. Please try recording again. ($detail)")
                     }
+                    code == SESSION_NOT_ACTIVE_CODE -> AttemptResult.Over
                     else -> AttemptResult.GiveUp
                 }
                 413 -> if (code != null && code in LIMIT_CODES) AttemptResult.Limit(words("error") ?: LIMIT_MESSAGE) else AttemptResult.GiveUp
@@ -347,6 +351,9 @@ class ChunkUploader(
         data class Fatal(val message: String) : AttemptResult
         data class Refused(val message: String) : AttemptResult
 
+        /** 400 `session_not_active`: given up like [GiveUp], and [UploadOutcome.isOver] says why. */
+        data object Over : AttemptResult
+
         /** The recording takes no more, this chunk included. */
         data class Limit(val message: String) : AttemptResult
 
@@ -430,6 +437,9 @@ class ChunkUploader(
     /** Each session's last refusal, until the server stores a chunk of it. */
     private val refusals = mutableMapOf<String, String>()
     private val limitsSaid = mutableSetOf<String>()
+
+    /** Sessions that the server has ended ([AttemptResult.Over]). */
+    private val overSessions = mutableSetOf<String>()
     private val manifests = mutableMapOf<String, Manifest>()
     private val workers = mutableMapOf<String, Job>()
 
@@ -578,6 +588,22 @@ class ChunkUploader(
     }
 
     /**
+     * As [letGo], also when nothing of it is here any more: a live conversation says only
+     * after its end whether something of its recording is to be offered. Returns once the
+     * server is told, or can't be now.
+     */
+    suspend fun offer(sessionId: String) {
+        val manifest = manifests[sessionId]
+        if (manifest == null) {
+            if (!isHeld) released(sessionId)
+            return
+        }
+        manifest.finished = false
+        letGo(sessionId)
+        awaitRelease(sessionId)
+    }
+
+    /**
      * [sessionId] is finalized: it is forgotten here once nothing of it is left
      * to send (chunks of an earlier stretch, or from after the recording was full).
      */
@@ -716,6 +742,7 @@ class ChunkUploader(
             totalForFinalize = maxOf(manifest.firstIndex, (here.maxOfOrNull { it.index } ?: -1) + 1),
             elsewhere = manifest.elsewhere,
             gone = isHeld,
+            isOver = sessionId in overSessions,
         )
     }
 
@@ -737,6 +764,7 @@ class ChunkUploader(
         signedOut.remove(sessionId)
         lastSign.remove(sessionId)
         limitsSaid.remove(sessionId)
+        overSessions.remove(sessionId)
         heldSessions.remove(sessionId)
     }
 
@@ -838,6 +866,7 @@ class ChunkUploader(
         refusalsSaid.clear()
         refusals.clear()
         limitsSaid.clear()
+        overSessions.clear()
         degraded.clear()
         unanswered.clear()
         signedOut.clear()
@@ -915,7 +944,7 @@ class ChunkUploader(
             val result = attemptUpload(sessionId, index)
             if (result == AttemptResult.NoAnswer) break
             // Left as it is: its worker, or the next pass, tries again.
-            if (result == AttemptResult.Retry || result == AttemptResult.GiveUp) continue
+            if (result == AttemptResult.Retry || result == AttemptResult.GiveUp || result == AttemptResult.Over) continue
             if (!take(sessionId, index, result)) break
         }
         if (waiting(sessionId).any { manifests[sessionId]?.waitsForFirst(it) == false }) return false
@@ -1024,6 +1053,10 @@ class ChunkUploader(
                 sayRefusal(sessionId, result.message)
             }
             AttemptResult.GiveUp, AttemptResult.Retry -> mark(sessionId, index, ChunkStatus.FAILED)
+            AttemptResult.Over -> {
+                overSessions += sessionId
+                mark(sessionId, index, ChunkStatus.FAILED)
+            }
             AttemptResult.NoAnswer -> {
                 mark(sessionId, index, ChunkStatus.FAILED)
                 unanswered.getOrPut(sessionId) { mutableSetOf() } += index
@@ -1086,6 +1119,7 @@ class ChunkUploader(
      */
     fun heard(sessionId: String, state: RecordingState, message: String?, moved: Boolean = false) {
         val manifest = manifests[sessionId] ?: return
+        if (state == RecordingState.ENDED) overSessions += sessionId
         when {
             // Nobody records here any more: that recording stopped is no news, where a part of it went is.
             manifest.isOver -> if (moved && message != null) say(sessionId, message)
@@ -1399,6 +1433,7 @@ internal object Multipart {
         val fields = listOf(
             "chunk_index" to chunk.index.toString(), "mime_type" to "audio/mp4", "device_key" to deviceKey,
             "sha256" to sha256, "recorded_by" to recordedBy?.toString(),
+            "store_only" to "1".takeIf { chunk.storeOnly },
         )
         for ((name, value) in fields) {
             if (value == null) continue

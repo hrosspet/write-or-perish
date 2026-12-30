@@ -1,6 +1,11 @@
 package org.loore.app
 
 import android.os.Looper
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -9,9 +14,11 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -37,10 +44,12 @@ import org.loore.app.feature.voice.VoiceScreen
 import org.loore.app.feature.voice.VoiceScreenContent
 import org.loore.app.feature.voice.VoiceScreenState
 import org.loore.app.state.SessionModels
+import org.loore.core.call.CallAlone
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.QueueChapter
 import org.loore.core.audio.QueueEngine
 import org.loore.core.audio.RecordingLeft
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
@@ -62,6 +71,7 @@ import org.loore.core.net.SseMessage
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 import org.loore.core.state.InMemoryPrefs
+import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.ApprovalAnnouncement
 import org.loore.core.voice.GleanStartResponse
 import org.loore.core.voice.InterruptedDraft
@@ -89,6 +99,7 @@ import org.loore.core.voice.VoiceTurnController
 import org.loore.core.voice.VoiceTurnController.Phase
 import org.loore.core.voice.VoiceTurnController.State
 import java.time.Duration
+import java.time.Instant
 
 /**
  * The Voice screen under Robolectric (no emulator, no audio, no network):
@@ -149,12 +160,15 @@ class VoiceScreenTest {
         override fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) = Unit
         override fun startHoldingChunks(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) = Unit
         override fun releaseHeldChunks(firstChunkIndex: Int) = Unit
+        override var storeOnly = false
+        override fun cut() = 0
         override fun pause() = Unit
         override fun resume() = Unit
         override fun interrupt() = Unit
         override suspend fun stop() = UploadOutcome(produced = chunks, stored = chunks, failed = emptyList())
         override fun cancel() = Unit
-        override fun leave(discard: suspend (String) -> Unit): Deferred<RecordingLeft> = CompletableDeferred(RecordingLeft.Nothing)
+        override fun leave(offered: Boolean, discard: suspend (String) -> Unit): Deferred<RecordingLeft> = CompletableDeferred(RecordingLeft.Nothing)
+        override suspend fun offer(sessionId: String) = Unit
         override fun letGo(sessionId: String) = Unit
         override suspend fun beforeClaim(sessionId: String) = Unit
         override fun continuedElsewhere() = Unit
@@ -177,6 +191,7 @@ class VoiceScreenTest {
     private class Audio : VoiceAudio {
         override val queue: VoiceQueue = Queue()
         override fun activateForRecording() = Unit
+        override fun activateForLive() = Unit
         override fun activateForReply() = Unit
         override fun reactivate() = Unit
         override fun switchToPlayback() = Unit
@@ -222,14 +237,14 @@ class VoiceScreenTest {
 
     private class Host : VoiceScreenHost {
         val visible = mutableListOf<Boolean>()
-        var callPresses = 0
-        override fun callPressed() {
-            callPresses += 1
-        }
         override suspend fun ensureMicrophone() = true
         override suspend fun requestNotificationPermission() = Unit
         override fun voiceScreenVisible(visible: Boolean) {
             this.visible += visible
+        }
+        override val waiting = MutableStateFlow(emptyList<UnopenedRecordings.Waiting>())
+        override fun discardWaiting(name: String) {
+            waiting.value = waiting.value.filter { it.name != name }
         }
     }
 
@@ -257,11 +272,10 @@ class VoiceScreenTest {
         glean: Boolean = false,
         player: ChunkQueue.Snapshot = ChunkQueue.Snapshot(),
         chapterStarts: List<Double> = emptyList(),
-        call: Boolean = false,
     ) = VoiceScreenState(
         turn = turn, screen = screen, aiBlock = aiBlock, online = online, showsGleanButton = glean, canGlean = glean,
         gleanLabel = "Glean", gleanHint = "Find today's tweets worth your time, from what you have said so far",
-        player = player, chapterStarts = chapterStarts, offersCall = call,
+        player = player, chapterStarts = chapterStarts,
     )
 
     private fun show(state: VoiceScreenState, model: VoiceScreenModel = model()) {
@@ -294,31 +308,6 @@ class VoiceScreenTest {
         compose.onNodeWithTag("voice.threadLengthNotice").assertIsDisplayed()
     }
 
-    /** `docs/LIVE-CALL.md`: under Record, only where the server says so, and off where Record is. */
-    @Test
-    fun startACallOnlyWhereItIsOffered() {
-        val host = Host()
-        val model = model(user = USER.copy(liveCall = true), host = host)
-        assertEquals(true, model.offersCall)
-        assertEquals(false, model(user = USER).offersCall)
-        assertEquals("a call needs voice mode", false, model(user = USER.copy(liveCall = true, voiceModeEnabled = false)).offersCall)
-        show(state(call = true), model)
-        compose.onNodeWithTag("voice.startCall").assertIsDisplayed().assertIsEnabled().performClick()
-        assertEquals("the press reaches the call before its screen opens", 1, host.callPresses)
-    }
-
-    @Test
-    fun noCallWhereItIsNotOffered() {
-        show(state())
-        compose.onNodeWithTag("voice.startCall").assertDoesNotExist()
-    }
-
-    @Test
-    fun noCallWhileOffline() {
-        show(state(call = true, online = false))
-        compose.onNodeWithTag("voice.startCall").assertIsNotEnabled()
-    }
-
     @Test
     fun aWaitingChangeTurnsRecordOffWithItsLine() {
         val waiting = listOf(ToolApproval(id = 31, turnNodeId = 101, title = "Change your Memory"))
@@ -335,6 +324,32 @@ class VoiceScreenTest {
         compose.onNodeWithText("00:42").assertIsDisplayed()
         compose.onNodeWithTag("voice.stop").assertIsDisplayed()
         compose.onNodeWithTag("voice.record").assertDoesNotExist()
+    }
+
+    /** An account that speaks live has its own screen while it records, and only then. */
+    @Test
+    fun aLiveRecordingHasItsOwnScreen() {
+        var turn by mutableStateOf(VoiceTurnController.Snapshot())
+        val model = model()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                VoiceScreenContent(state(turn = turn), model, level = 0.5f, live = { _, question -> Text("live: $question") })
+            }
+        }
+        compose.onNodeWithTag("voice.record").assertIsDisplayed()
+        compose.onNodeWithText("live: What's on your mind?").assertDoesNotExist()
+        for (now in listOf(
+            VoiceTurnController.Snapshot(state = State.RECORDING, isLive = true),
+            VoiceTurnController.Snapshot(state = State.STOPPING, isLive = true),
+            VoiceTurnController.Snapshot(state = State.RECORDING, alone = CallAlone.LOST),
+        )) {
+            compose.runOnIdle { turn = now }
+            compose.onNodeWithText("live: What's on your mind?").assertIsDisplayed()
+            compose.onNodeWithTag("voice.elapsed").assertDoesNotExist()
+        }
+        compose.runOnIdle { turn = VoiceTurnController.Snapshot(state = State.RECORDING, elapsed = 42.0) }
+        compose.onNodeWithText("live: What's on your mind?").assertDoesNotExist()
+        compose.onNodeWithTag("voice.elapsed").assertIsDisplayed()
     }
 
     @Test
@@ -493,6 +508,30 @@ class VoiceScreenTest {
         compose.onNodeWithText("It belongs to a recording that has ended.").assertIsDisplayed()
         compose.onNodeWithText("The recording couldn't be discarded.").assertIsDisplayed()
         compose.onNodeWithTag("voice.recovery.discard").assertIsEnabled()
+    }
+
+    /** What was said without a recording on the server is shown below Record until it is sent or discarded. */
+    @Test
+    fun theWordsThatWaitOnThisPhone() {
+        val at = Instant.parse("2026-12-29T22:41:00Z")
+        val host = Host()
+        host.waiting.value = listOf(
+            UnopenedRecordings.Waiting("one", USER.id, at, 12.0),
+            UnopenedRecordings.Waiting("of another account", USER.id + 1, at, 33.0),
+            UnopenedRecordings.Waiting("two", USER.id, at, 75.0, refusal = "A change waits for your approval."),
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { VoiceScreen(model(host = host), MutableStateFlow(0f)) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("voice.record").assertIsDisplayed()
+        compose.onAllNodesWithText("What you said is kept on this phone").assertCountEquals(2)
+        compose.onNodeWithText("${LooreDateFormat.dateTime(at)} · 00:12").assertExists()
+        compose.onNodeWithText("It is sent when Loore can be reached.").assertExists()
+        compose.onNodeWithText("${LooreDateFormat.dateTime(at)} · 01:15").assertExists()
+        compose.onNodeWithText("A change waits for your approval.").assertExists()
+        compose.onAllNodesWithTag("voice.waiting.discard")[1].performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("voice.waiting").assertCountEquals(1)
+        compose.onNodeWithText("A change waits for your approval.").assertDoesNotExist()
     }
 
     @Test

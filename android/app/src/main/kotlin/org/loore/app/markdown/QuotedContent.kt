@@ -45,6 +45,7 @@ import org.loore.core.markdown.InlineArtifacts
 import org.loore.core.model.GleanSources
 import org.loore.core.model.QuoteData
 import org.loore.core.model.QuotedExternal
+import org.loore.core.model.SpokenOver
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.state.ToastCenter
@@ -101,7 +102,7 @@ fun QuotedContent(
                         when {
                             quote == null -> Chip("[Quoted node inaccessible]")
                             quote.deleted -> Chip("[Quoted node deleted]")
-                            else -> QuoteCard("Quoted from @${quote.username ?: ""}", quote.excerpt) { onLink("/node/${quote.id}") }
+                            else -> QuoteCard("Quoted from @${quote.username ?: ""}", quote.excerpt, quote.parts) { onLink("/node/${quote.id}") }
                         }
                     }
                 }
@@ -123,7 +124,7 @@ private fun Chip(text: String) {
 }
 
 @Composable
-private fun QuoteCard(heading: String, text: String, onOpen: () -> Unit) {
+private fun QuoteCard(heading: String, text: String, parts: SpokenOver?, onOpen: () -> Unit) {
     val c = Loore.colors
     val shape = RoundedCornerShape(LooreRadius.small)
     Column(
@@ -132,7 +133,13 @@ private fun QuoteCard(heading: String, text: String, onOpen: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(heading, style = LooreType.meta, color = c.accent)
-        Text(text, style = LooreType.sans(14f), color = c.textSecondary)
+        if (parts == null) {
+            Text(text, style = LooreType.sans(14f), color = c.textSecondary)
+        } else {
+            SpokenOverAnswer(parts, gap = 9.6.dp) { part, isNeverSaid ->
+                Text(part, style = LooreType.sans(14f), color = if (isNeverSaid) c.textNeverSaid else c.textSecondary)
+            }
+        }
     }
 }
 

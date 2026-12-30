@@ -1,4 +1,4 @@
-package org.loore.app.feature.call
+package org.loore.app.feature.voice
 
 import android.provider.Settings
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
@@ -31,8 +31,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreColors
-import org.loore.app.feature.voice.ECG_BOX
-import org.loore.app.feature.voice.ECG_LINE
 import org.loore.core.call.CallPicture
 import org.loore.core.call.CallWave
 import kotlin.math.PI

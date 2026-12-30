@@ -10,6 +10,15 @@ import org.loore.core.json.int
 import org.loore.core.json.obj
 import org.loore.core.json.string
 
+/** The conversation did not start. [status]: the server's answer, null when there was none. */
+class CallNotStarted(val status: Int?) : Exception("the conversation did not start") {
+    companion object {
+        /** The connection was too slow, or gone. */
+        fun isWithoutAnswer(start: Result<CallStart>): Boolean =
+            (start.exceptionOrNull() as? CallNotStarted)?.let { it.status == null } == true
+    }
+}
+
 /**
  * Why a request has no good answer: the server's status and words, or no
  * status when nothing came back.
@@ -23,6 +32,9 @@ data class CallFailure(val status: Int?, val body: JsonObject = JsonObject(empty
             if (status == 401) return SIGNED_OUT_TEXT
             return body.string("error")?.takeIf { ' ' in it } ?: body.string("message")
         }
+
+    /** The server's word for a refusal: its `code`, or the 402's `error`. */
+    val code: String? get() = body.string("code") ?: body.string("error")?.takeIf { ' ' !in it }
 
     /**
      * Whether trying again may help: no answer, a busy server, a server error.
@@ -39,7 +51,7 @@ data class CallFailure(val status: Int?, val body: JsonObject = JsonObject(empty
     val ends: Boolean get() = status != null && status < 500 && status !in listOf(408, 422, 429)
 
     companion object {
-        const val SIGNED_OUT_TEXT = "You are signed out. Sign in again to call Loore."
+        const val SIGNED_OUT_TEXT = "You are signed out. Sign in again to speak with Loore."
     }
 }
 
@@ -103,17 +115,55 @@ object CallPath {
     const val SECRET = "/api/call/secret"
     const val TURN = "/api/call/turn"
     const val STOP = "/api/call/stop"
+
+    /** What the running recording holds of an answered entry is let go of. */
+    const val RECORDING = "/api/call/recording"
     const val END = "/api/call/end"
     fun reply(id: Int) = "/api/call/reply/$id"
     fun audio(entryId: Int) = "/api/call/entry/$entryId/audio"
 }
 
-/** A short-lived key to the transcription service, made by Loore's server. */
-data class CallSecret(val value: String, val url: String) {
+/**
+ * A short-lived key to the transcription service, made by Loore's server. [since]: when it came, if
+ * that is known. [callId]: the conversation it came with.
+ */
+data class CallSecret(val value: String, val url: String, val since: Double? = null, val callId: String? = null) {
     companion object {
         fun of(json: JsonObject?): CallSecret? {
             return CallSecret(json?.string("value") ?: return null, json.string("url") ?: return null)
         }
+    }
+}
+
+/**
+ * A key opens connections for five minutes, and an account gets so many in an hour.
+ * Every press on Record is a call, so the next one uses the last one's key again
+ * while it is good. One per app, in memory only, and never from one account to the next.
+ */
+class CallSecrets(private val time: CallTime) {
+    private var kept: CallSecret? = null
+
+    /** Raised by every sign-out. Taken when a request goes out: its answer belongs to this sign-in only. */
+    var epoch = 0
+        private set
+
+    /** The last one, while it opens a connection. */
+    val good: CallSecret? get() = kept?.takeIf { it.since != null && time.now - it.since < KEPT_MS }
+
+    /** [askedIn]: the [epoch] of the request. Null for an answer that comes after a sign-out: nothing of it is kept. */
+    fun keep(secret: CallSecret, callId: String, askedIn: Int): CallSecret? {
+        if (askedIn != epoch) return null
+        return secret.copy(since = time.now, callId = callId).also { kept = it }
+    }
+
+    fun forget() {
+        epoch += 1
+        kept = null
+    }
+
+    companion object {
+        /** INTRODUCED HEURISTIC (the web's): this long, so that a connection can still be opened. */
+        const val KEPT_MS = 180_000.0
     }
 }
 
@@ -124,8 +174,12 @@ data class CallEnd(
     val text: String?,
     val parentId: Int?,
     val seconds: Double,
-    /** Its words follow with the recording. */
+    /** Something was said whose words are not known here. */
     val recording: Boolean,
+    /** Maybe something was, and live has no word of it. */
+    val unheard: Boolean,
+    /** The recording that ran along: it has them. */
+    val session: String,
 ) {
     val body: JsonObject
         get() = buildJsonObject {
@@ -135,6 +189,8 @@ data class CallEnd(
             if (parentId != null) put("parent_id", parentId)
             if (seconds > 0) put("seconds", seconds)
             if (recording) put("recording", true)
+            if (unheard) put("unheard", true)
+            put("session", session)
         }
 }
 
@@ -147,57 +203,154 @@ data class CallTurnAnswer(
     val text: String? = null,
     val message: String? = null,
     val ends: Boolean = false,
+    val code: String? = null,
+    /** After this answer live is over: "record" or "close". */
+    val then: String? = null,
 ) {
     companion object {
         fun refusal(failure: CallFailure) =
-            CallTurnAnswer(refused = true, entryId = failure.entryId, message = failure.text, ends = failure.ends)
+            CallTurnAnswer(refused = true, entryId = failure.entryId, message = failure.text, ends = failure.ends, code = failure.code)
     }
 }
 
 /** What a live call asks of Loore's server: the web's `call/server.js`. */
-class CallServer(private val network: CallNetwork, private val time: CallTime) {
-    fun freshSecret(callId: String, done: (CallSecret?) -> Unit) {
-        network.post(CallPath.SECRET, buildJsonObject { put("call_id", callId) }, 60_000) { answer ->
-            val body = (answer as? CallAnswer.Ok)?.body
-            done(CallSecret.of(body?.obj("transcription") ?: body))
+class CallServer(
+    private val network: CallNetwork,
+    private val time: CallTime,
+    private val secrets: CallSecrets = CallSecrets(time),
+) {
+    /** In the press on Record. */
+    private fun startCall(nodeId: Int?, timeoutMs: Long, done: (Result<CallStart>) -> Unit) {
+        val have = secrets.good
+        val body = buildJsonObject {
+            if (nodeId != null) put("node_id", nodeId)
+            if (have != null) {
+                put("have_secret", true)
+                // The server gives another account one of its own.
+                put("secret_of", have.callId)
+            }
         }
+        val epoch = secrets.epoch
+        network.post(CallPath.START, body, timeoutMs) { answer ->
+            val started = (answer as? CallAnswer.Ok)?.takeIf { epoch == secrets.epoch }?.let { CallStart.of(it.body) }
+            done(
+                if (started != null) {
+                    Result.success(started.copy(secret = started.secret?.let { secrets.keep(it, started.callId, epoch) } ?: have))
+                } else {
+                    Result.failure(CallNotStarted(if (answer is CallAnswer.Failed) answer.failure.status else ANSWERED))
+                },
+            )
+        }
+    }
+
+    /**
+     * The start of a conversation. What is said until its answer comes is kept ([CallSession]).
+     * A request that got no answer at all is made once more, while [isWanted]; any answer of
+     * the server ends the waiting.
+     */
+    fun askToStart(nodeId: Int?, isWanted: () -> Boolean, done: (Result<CallStart>) -> Unit) {
+        var isDone = false
+        fun answered(start: Result<CallStart>) {
+            if (isDone) return
+            isDone = true
+            done(start)
+        }
+        val late = time.after(CallRules.START_WITHIN_MS) { answered(Result.failure(CallNotStarted(null))) }
+        fun inTime(start: Result<CallStart>) {
+            late.cancel()
+            answered(start)
+        }
+        startCall(nodeId, CallRules.START_WITHIN_MS.toLong()) { first ->
+            if (!CallNotStarted.isWithoutAnswer(first)) return@startCall inTime(first)
+            time.after(CallRules.START_AGAIN_MS) {
+                if (isDone || !isWanted()) return@after inTime(first)
+                startCall(nodeId, CallRules.START_WITHIN_MS.toLong(), ::inTime)
+            }
+        }
+    }
+
+    /** [refused]: there will be none in a minute either. */
+    fun freshSecret(callId: String, done: (secret: CallSecret?, refused: Boolean) -> Unit) {
+        val epoch = secrets.epoch
+        network.post(CallPath.SECRET, buildJsonObject { put("call_id", callId) }, 60_000) { answer ->
+            when {
+                // Signed out meanwhile.
+                epoch != secrets.epoch -> done(null, true)
+                answer is CallAnswer.Ok -> {
+                    val secret = CallSecret.of(answer.body.obj("transcription") ?: answer.body)
+                    done(secret?.let { secrets.keep(it, callId, epoch) }, false)
+                }
+                answer is CallAnswer.Failed -> done(null, !answer.failure.mayPass || answer.failure.status == 429)
+            }
+        }
+    }
+
+    /**
+     * What the running recording [session] holds from before its chunk [before] was
+     * said in [entryId], which is answered: what comes now belongs under [parentId].
+     */
+    fun letGo(callId: String, session: String, before: Int, entryId: Int?, parentId: Int?, done: (Boolean) -> Unit) {
+        val body = buildJsonObject {
+            put("call_id", callId)
+            put("session", session)
+            put("before", before)
+            put("entry_id", entryId)
+            put("parent_id", parentId)
+        }
+        fun attempt(isLast: Boolean) {
+            network.post(CallPath.RECORDING, body, 60_000) { answer ->
+                if (answer is CallAnswer.Failed && answer.failure.mayPass && !isLast) {
+                    time.after(1000.0) { attempt(isLast = true) }
+                } else {
+                    done(answer is CallAnswer.Ok)
+                }
+            }
+        }
+        attempt(isLast = false)
     }
 
     /**
      * Sends one turn until the server has taken or refused it; the same key
      * every time, so a repeated one makes nothing twice.
      *
-     * [onTrouble]: a try has failed, another follows. [isLast]: whether the call is
-     * over: no later turn brings its words, so it is tried until the server answers.
+     * [onTrouble]: a try has failed, another follows. [isTaken]: whether something
+     * else has its words now.
      */
     fun sendTurn(
         turn: JsonObject,
         onTrouble: () -> Unit,
-        isLast: () -> Boolean,
+        isTaken: () -> Boolean,
         done: (CallTurnAnswer) -> Unit,
     ) {
         fun attempt(i: Int, before: Int) {
             network.post(CallPath.TURN, turn, 20_000) { answer ->
                 if (answer is CallAnswer.Ok) {
-                    done(CallTurnAnswer(entryId = answer.body.int("entry_id"), replyId = answer.body.int("reply_id")))
+                    done(
+                        CallTurnAnswer(
+                            entryId = answer.body.int("entry_id"), replyId = answer.body.int("reply_id"),
+                            then = answer.body.string("then"),
+                        ),
+                    )
                     return@post
                 }
                 val failure = (answer as CallAnswer.Failed).failure
                 val errors = before + if (failure.status == null) 0 else 1
-                if (!failure.mayPass || (errors >= SERVER_ERRORS && !isLast())) {
-                    return@post done(CallTurnAnswer.refusal(failure))
-                }
+                if (!failure.mayPass || errors >= SERVER_ERRORS) return@post done(CallTurnAnswer.refusal(failure))
+                if (isTaken()) return@post done(CallTurnAnswer(refused = true))
                 onTrouble()
-                time.after(TURN_RETRY_MS[minOf(i, TURN_RETRY_MS.size - 1)]) { attempt(i + 1, errors) }
+                time.after(TURN_RETRY_MS[minOf(i, TURN_RETRY_MS.size - 1)]) {
+                    if (isTaken()) done(CallTurnAnswer(refused = true)) else attempt(i + 1, errors)
+                }
             }
         }
         attempt(0, 0)
     }
 
-    fun stopReply(replyId: Int, heard: Int) {
+    fun stopReply(replyId: Int, heard: Int, ended: Boolean) {
         val body = buildJsonObject {
             put("reply_id", replyId)
             put("heard", heard)
+            if (ended) put("ended", true)
         }
         network.post(CallPath.STOP, body, 60_000) { answer ->
             // Tried once more: it stops a model that costs money.
@@ -213,6 +366,9 @@ class CallServer(private val network: CallNetwork, private val time: CallTime) {
     fun followReply(replyId: Int, onEvent: (CallEvent) -> Unit) = CallReplyFollower(replyId, network, time, onEvent)
 
     private companion object {
+        /** An answer without a conversation is a refusal, too. */
+        const val ANSWERED = 200
+
         // INTRODUCED HEURISTIC (the web's): the waits between tries of a turn.
         // Without an answer at all it is tried until the call ends; a server that
         // answers with an error is asked this many times.
@@ -307,14 +463,14 @@ class CallReplyFollower(
             val json = runCatching { LooreJson.parseObject(data) }.getOrNull() ?: JsonObject(emptyMap())
             val text = json.string("text")
             return when (type) {
-                "text" -> CallEvent.Text(replyId, text ?: "")
+                "text" -> CallEvent.Text(replyId, text ?: "", json.bool("at_stop") ?: false)
                 "part" -> {
                     val index = json.int("index") ?: return null
                     val url = json.string("url") ?: return null
                     CallEvent.Part(replyId, index, url, json.double("seconds"), text ?: "")
                 }
-                "listening" -> CallEvent.Listening(replyId)
-                "done" -> CallEvent.Done(replyId, text, json.bool("speech") ?: true)
+                "listening" -> CallEvent.Listening(replyId, json.bool("until_stop") ?: false)
+                "done" -> CallEvent.Done(replyId, text, json.bool("speech") ?: true, json.bool("at_stop") ?: false)
                 "failed" -> CallEvent.Failed(replyId, json.string("error"))
                 else -> null
             }

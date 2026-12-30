@@ -40,6 +40,21 @@ class VoiceActivityTest {
         assertEquals("Record", VoiceActivityState(Phase.READY).recordLabel)
     }
 
+    /** An account that speaks live: the word is the screen's, and the buttons go with it. */
+    @Test
+    fun aLiveConversation() {
+        fun live(word: String, muted: Boolean = false, held: Boolean = false, phase: Phase = Phase.RECORDING) =
+            VoiceActivityState(phase, elapsed = 83, live = VoiceActivityState.Live(word, muted, held))
+        assertEquals("Thinking", live("Thinking").title)
+        assertEquals("no clock runs", "Loore · Voice", live("Thinking").detail)
+        assertEquals(listOf(Button.MUTE, Button.STOP), live("Listening").buttons)
+        assertEquals(listOf(Button.UNMUTE, Button.STOP), live("Muted", muted = true).buttons)
+        assertEquals(listOf(Button.CONTINUE, Button.STOP), live("No microphone", held = true).buttons)
+        val last = VoiceActivityState(Phase.RECORDING, live = VoiceActivityState.Live("Speaking", isLast = true))
+        assertEquals("the microphone is off, and Stop ends the answer", listOf(Button.STOP), last.buttons)
+        assertEquals("paused by its person", listOf(Button.UNMUTE, Button.STOP), live("Muted", muted = true, phase = Phase.PAUSED).buttons)
+    }
+
     @Test
     fun aChangeWaitingForApprovalTakesRecordAway() {
         val state = VoiceActivityState(Phase.FINISHED, approvalWaiting = true, glean = VoiceActivityState.GleanButton.READY)

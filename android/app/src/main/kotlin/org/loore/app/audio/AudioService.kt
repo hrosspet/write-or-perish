@@ -33,7 +33,7 @@ data class VoiceNotice(
 )
 
 /**
- * The notification's buttons. Pause, Resume and Stop work on a locked
+ * The notification's buttons. Those of a recording work on a locked
  * phone; starting a new turn or a gleaning ([needsUnlock]) asks for the
  * phone to be unlocked first.
  */
@@ -43,6 +43,9 @@ enum class VoiceAction(val label: String, val intentAction: String, val needsUnl
     STOP("Stop", "org.loore.app.voice.STOP"),
     RECORD("Record a reply", "org.loore.app.voice.RECORD", needsUnlock = true),
     GLEAN("Glean", "org.loore.app.voice.GLEAN", needsUnlock = true),
+    MUTE("Mute", "org.loore.app.voice.MUTE"),
+    UNMUTE("Unmute", "org.loore.app.voice.UNMUTE"),
+    CONTINUE("Continue", "org.loore.app.voice.CONTINUE"),
 }
 
 /**

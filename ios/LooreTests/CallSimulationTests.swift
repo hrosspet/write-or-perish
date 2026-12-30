@@ -31,6 +31,31 @@ final class CallSimulationTests: XCTestCase {
             .joined(separator: "\n"))
     }
 
+    /// The recording has everything when the server starts no conversation.
+    func testStartsThatAreRefused() {
+        var options = CallSimulation.Options()
+        options.startFails = true
+        for seed in 1...5 {
+            let result = CallSimulation(seed: seed, options: options).run()
+            XCTAssertEqual(result.problems, [], "seed \(seed): \(result.problems)")
+        }
+    }
+
+    /// The server answers the start only after many seconds.
+    func testStartsThatAreAnsweredLate() {
+        var options = CallSimulation.Options()
+        options.startsWithin = 20_000
+        options.transcriptionFails = false
+        options.networkFails = false
+        var wrong: [(Int, [String])] = []
+        for seed in 1...15 {
+            let result = CallSimulation(seed: seed, options: options).run()
+            if !result.problems.isEmpty { wrong.append((seed, result.problems)) }
+        }
+        XCTAssertLessThanOrEqual(wrong.count, 1, wrong.map { "\($0.0): \($0.1.joined(separator: "; "))" }
+            .joined(separator: "\n"))
+    }
+
     func testAWholeConversation() {
         var options = CallSimulation.Options()
         options.conversation = true

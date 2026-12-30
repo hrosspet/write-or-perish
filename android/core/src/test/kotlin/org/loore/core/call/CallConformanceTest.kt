@@ -72,25 +72,30 @@ class CallConformanceTest {
             "words" -> CallEvent.Words(
                 json.int("segment") ?: -1, json.string("text") ?: "", json.bool("final") ?: false, json.bool("lost") ?: false,
             )
-            "offline" -> CallEvent.Offline
+            "offline" -> CallEvent.Offline(json.bool("starting") ?: false)
             "online" -> CallEvent.Online
             "microphone" -> CallEvent.Microphone(json.bool("ok") ?: false, json.string("blocked"))
             "mute" -> CallEvent.Mute
             "unmute" -> CallEvent.Unmute
-            "answered" -> CallEvent.Answered(key, json.int("entryId") ?: -1, json.int("replyId"), json.string("text"))
+            "answered" ->
+                CallEvent.Answered(key, json.int("entryId"), json.int("replyId"), json.string("text"), json.string("then"))
             "trouble" -> CallEvent.Trouble(key)
             "taken" -> CallEvent.Taken(key)
-            "refused" -> CallEvent.Refused(key, json.string("message"), json.bool("ends") ?: false, json.int("entryId"))
-            "text" -> CallEvent.Text(reply, json.string("text") ?: "")
+            "refused" -> CallEvent.Refused(
+                key, json.string("message"), json.bool("ends") ?: false, json.int("entryId"), json.string("code"),
+            )
+            "text" -> CallEvent.Text(reply, json.string("text") ?: "", json.bool("atStop") ?: false)
             "part" -> CallEvent.Part(
                 reply, json.int("index") ?: -1, json.string("url") ?: "", json.double("seconds"), json.string("text") ?: "",
             )
-            "listening" -> CallEvent.Listening(reply)
-            "done" -> CallEvent.Done(reply, json.string("text"), json.bool("speech") ?: true)
+            "listening" -> CallEvent.Listening(reply, json.bool("untilStop") ?: false)
+            "done" ->
+                CallEvent.Done(reply, json.string("text"), json.bool("speech") ?: true, json.bool("atStop") ?: false)
             "failed" -> CallEvent.Failed(reply, json.string("error"))
             "sounding" -> CallEvent.Sounding(reply)
             "heard" -> CallEvent.Heard(reply, json.int("index") ?: -1)
-            "end" -> CallEvent.End(CallEndReason.of(json.string("reason")) ?: CallEndReason.PERSON, json.string("message"))
+            "stop" -> CallEvent.Stop()
+            "plain" -> CallEvent.Plain(CallAlone.of(json.string("why")) ?: error("$json"), json.bool("atOnce") ?: false)
             "leave" -> CallEvent.Leave
             "tick" -> CallEvent.Tick(json.double("dip") ?: 0.0)
             "no such event" -> null // the web ignores it; here there is no such thing
@@ -103,9 +108,10 @@ class CallConformanceTest {
             obj("type" to "again", "segment" to command.segment, "segments" to command.segments, "seconds" to command.seconds)
         is CallCommand.Commit -> obj("type" to "commit", "segment" to command.segment)
         is CallCommand.Turn -> command.turn.let { t ->
+            val atStop = if (t.final) arrayOf("final" to true, "promised" to t.promised, "after" to t.after) else emptyArray()
             obj(
                 "type" to "turn", "key" to t.key, "text" to t.text, "parentId" to t.parentId, "replaces" to t.replaces,
-                "silent" to t.silent, "segments" to t.segments, "missing" to t.missing, "pausedAt" to t.pausedAt,
+                "silent" to t.silent, "segments" to t.segments, "missing" to t.missing, "pausedAt" to t.pausedAt, *atStop,
             )
         }
         is CallCommand.Follow -> obj("type" to "follow", "replyId" to command.replyId)
@@ -119,24 +125,43 @@ class CallConformanceTest {
         CallCommand.Hold -> obj("type" to "hold")
         CallCommand.Louder -> obj("type" to "louder")
         CallCommand.Silence -> obj("type" to "silence")
-        is CallCommand.Stop -> obj("type" to "stop", "replyId" to command.replyId, "heard" to command.heard)
+        is CallCommand.Stop -> obj(
+            "type" to "stop", "replyId" to command.replyId, "heard" to command.heard,
+            *(if (command.ended) arrayOf("ended" to true) else emptyArray()),
+        )
         is CallCommand.Recording ->
             obj("type" to "recording", "entryId" to command.entryId, "segments" to command.segments)
+        is CallCommand.Passed ->
+            obj("type" to "passed", "entryId" to command.entryId, "parentId" to command.parentId, "clean" to command.clean)
+        CallCommand.Deaf -> obj("type" to "deaf")
         CallCommand.LessSensitive -> obj("type" to "lessSensitive")
         CallCommand.AsSensitive -> obj("type" to "asSensitive")
         is CallCommand.Finish -> command.finish.let { f ->
             obj(
-                "type" to "finish", "reason" to f.reason.raw, "message" to f.message, "text" to f.text,
-                "parentId" to f.parentId, "segments" to f.segments, "missing" to f.missing, "after" to f.after,
-                "unsaved" to f.unsaved,
+                "type" to "finish", "reason" to f.reason.raw, "message" to f.message, "code" to f.code, "text" to f.text,
+                "parentId" to f.parentId, "missing" to f.missing, "unheard" to f.unheard,
             )
         }
+        is CallCommand.Over -> obj(
+            "type" to "over", *plain(command.how),
+            *(if (command.how is CallOver.Recording) arrayOf("parentId" to command.parentId) else emptyArray()),
+        )
+    }
+
+    private fun plain(how: CallOver): Array<Pair<String, Any?>> = when (how) {
+        is CallOver.Answered -> arrayOf("reason" to "answered", "replyId" to how.replyId, "entryId" to how.entryId)
+        is CallOver.Refused ->
+            arrayOf("reason" to "refused", "message" to how.message, "code" to how.code, "entryId" to how.entryId)
+        is CallOver.Recording -> arrayOf("reason" to "recording", "why" to how.why.raw)
+        is CallOver.Ended -> arrayOf("reason" to how.reason.raw, "message" to how.message, "code" to how.code)
+        CallOver.Left -> arrayOf("reason" to "leave")
     }
 
     private fun plain(view: CallPicture): JsonObject = obj(
         "state" to view.state.raw, "muted" to view.muted, "blocked" to view.blocked, "words" to view.words,
         "loore" to view.loore, "note" to view.note,
-        "over" to view.over?.let { obj("reason" to it.reason.raw, "message" to it.message) }, "node" to view.node,
+        "over" to view.over?.let { obj(*plain(it)) }, "node" to view.node,
+        *(if (view.isLast) arrayOf("last" to true) else emptyArray()),
     )
 
     private fun position(json: JsonElement): CallPosition? =
@@ -158,10 +183,6 @@ class CallConformanceTest {
             }
             val parts = step.jsonArray
             when (parts[0].jsonPrimitive.contentOrNull) {
-                "unheard" -> {
-                    val got = engine.hasUnheard
-                    if (got != parts[1].jsonPrimitive.booleanOrNull) return differs(parts[1], got)
-                }
                 "view" -> {
                     place = position(parts[1])
                     val view = plain(engine.view())
@@ -195,6 +216,8 @@ class CallConformanceTest {
     fun theRules() {
         val json = recorded("rules")
         nothingDiffers(compare(json.getValue("rules").jsonObject, constants(CallRules::class.java)))
+        assertEquals(json.string("silentReplyText"), CallRules.SILENT_REPLY_TEXT)
+        assertEquals(json.string("slowStartText"), CallRules.SLOW_START_TEXT)
         // The web's own tests of its rules, one call each.
         val calls = json.getValue("calls").jsonArray.map { it.jsonObject }
         assertTrue("${calls.size} calls", calls.size >= 100)
@@ -266,6 +289,7 @@ class CallConformanceTest {
                 step is JsonObject -> {
                     step.double("dip")?.let { if (it != detector.dip) return differs(detector.dip) }
                     step.double("room")?.let { if (abs(it - (detector.room ?: 0.0)) > 1e-4) return differs(detector.room) }
+                    step.double("leak")?.let { if (abs(it - detector.leak) > 1e-4) return differs(detector.leak) }
                 }
                 step is JsonArray -> {
                     val got = detector.push(step[0].jsonPrimitive.double, step[1].jsonPrimitive.double)
@@ -285,7 +309,8 @@ class CallConformanceTest {
                     "loore" -> detector.loore(true)
                     "alone" -> detector.loore(false)
                     "less" -> detector.lessSensitive()
-                    "as" -> detector.asSensitive()
+                    "leaks" -> detector.leaks(true)
+                    "no leak" -> detector.leaks(false)
                     "reset" -> detector.reset()
                     else -> return differs("unknown")
                 }
@@ -322,7 +347,7 @@ class CallConformanceTest {
     @Test
     fun theVoice() {
         val json = recorded("voice")
-        val here = constants(CallVoice::class.java) - setOf("RATE", "FRAME_MS", "FRAME", "LOWEST")
+        val here = constants(CallVoice::class.java) - setOf("RATE", "FRAME_MS", "FRAME", "LOWEST", "NOTHING")
         nothingDiffers(compare(json.getValue("voice").jsonObject, here))
         nothingDiffers(json.getValue("detectors").jsonArray.mapNotNull { detector(it.jsonObject) })
         nothingDiffers(json.getValue("gates").jsonArray.mapNotNull { gate(it.jsonObject) })

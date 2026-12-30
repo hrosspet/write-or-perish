@@ -132,6 +132,15 @@ final class RefusalVoice {
         await sayOnDevice(refusal.text)
     }
 
+    /// A sentence of the app's own, by the device: the server that has the clips can't be
+    /// reached. Returns once it has been said, or stopped.
+    func say(_ sentence: String) async {
+        token += 1
+        stopClip()
+        stopDevice()
+        await sayOnDevice(sentence)
+    }
+
     /// Stops the sentence at once (a new recording starts, or Voice closes).
     func stop() {
         token += 1

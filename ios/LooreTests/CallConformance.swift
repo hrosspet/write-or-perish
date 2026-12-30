@@ -32,33 +32,33 @@ enum CallConformance {
         case "words":
             return .words(segment: int(json["segment"]) ?? -1, text: text(json["text"]) ?? "",
                           final: flag(json["final"]), lost: flag(json["lost"]))
-        case "offline": return .offline
+        case "offline": return .offline(starting: flag(json["starting"]))
         case "online": return .online
         case "microphone": return .microphone(ok: flag(json["ok"]), blocked: text(json["blocked"]))
         case "mute": return .mute
         case "unmute": return .unmute
         case "answered":
-            return .answered(key: key, entryId: int(json["entryId"]) ?? -1, replyId: int(json["replyId"]),
-                             text: text(json["text"]))
+            return .answered(key: key, entryId: int(json["entryId"]), replyId: int(json["replyId"]),
+                             text: text(json["text"]), then: text(json["then"]).flatMap(CallThen.init))
         case "trouble": return .trouble(key: key)
         case "taken": return .taken(key: key)
         case "refused":
-            return .refused(key: key, message: text(json["message"]), ends: flag(json["ends"]),
-                            entryId: int(json["entryId"]))
-        case "text": return .text(replyId: reply, text: text(json["text"]) ?? "")
+            return .refused(key: key, message: text(json["message"]), code: text(json["code"]),
+                            ends: flag(json["ends"]), entryId: int(json["entryId"]))
+        case "text": return .text(replyId: reply, text: text(json["text"]) ?? "", atStop: flag(json["atStop"]))
         case "part":
             return .part(replyId: reply, index: int(json["index"]) ?? -1, url: text(json["url"]) ?? "",
                          seconds: number(json["seconds"]), text: text(json["text"]) ?? "")
-        case "listening": return .listening(replyId: reply)
+        case "listening": return .listening(replyId: reply, untilStop: flag(json["untilStop"]))
         case "done":
             return .done(replyId: reply, text: text(json["text"]),
-                         speech: isNull(json["speech"]) || flag(json["speech"]))
+                         speech: isNull(json["speech"]) || flag(json["speech"]), atStop: flag(json["atStop"]))
         case "failed": return .failed(replyId: reply, error: text(json["error"]))
         case "sounding": return .sounding(replyId: reply)
         case "heard": return .heard(replyId: reply, index: int(json["index"]) ?? -1)
-        case "end":
-            return .end(reason: text(json["reason"]).flatMap(CallEndReason.init) ?? .person,
-                        message: text(json["message"]))
+        case "stop": return .stop()
+        case "plain":
+            return .plain(why: text(json["why"]).flatMap(CallPlainReason.init) ?? .lost, atOnce: flag(json["atOnce"]))
         case "leave": return .leave
         case "tick": return .tick(dip: number(json["dip"]) ?? 0)
         default: return nil
@@ -73,9 +73,11 @@ enum CallConformance {
             return ["type": "again", "segment": segment, "segments": segments, "seconds": plain(seconds)]
         case .commit(let segment): return ["type": "commit", "segment": segment]
         case .turn(let t):
-            return ["type": "turn", "key": t.key, "text": t.text, "parentId": plain(t.parentId),
-                    "replaces": plain(t.replaces), "silent": t.silent, "segments": t.segments,
-                    "missing": t.missing, "pausedAt": t.pausedAt]
+            let turn: JSON = ["type": "turn", "key": t.key, "text": t.text, "parentId": plain(t.parentId),
+                              "replaces": plain(t.replaces), "silent": t.silent, "segments": t.segments,
+                              "missing": t.missing, "pausedAt": t.pausedAt]
+            guard let final = t.final else { return turn }
+            return turn.merging(["final": true, "promised": final.promised, "after": plain(final.after)]) { $1 }
         case .follow(let id): return ["type": "follow", "replyId": id]
         case .unfollow(let id): return ["type": "unfollow", "replyId": id]
         case .load(let id, let index, let url, let seconds):
@@ -85,23 +87,51 @@ enum CallConformance {
         case .hold: return ["type": "hold"]
         case .louder: return ["type": "louder"]
         case .silence: return ["type": "silence"]
-        case .stop(let id, let heard): return ["type": "stop", "replyId": id, "heard": heard]
+        case .stop(let id, let heard, let ended):
+            return ["type": "stop", "replyId": id, "heard": heard].merging(ended ? ["ended": true] : [:]) { $1 }
+        case .deaf: return ["type": "deaf"]
         case .recording(let id, let segments):
             return ["type": "recording", "entryId": id, "segments": segments]
+        case .passed(let id, let parentId, let clean):
+            return ["type": "passed", "entryId": plain(id), "parentId": plain(parentId), "clean": clean]
         case .lessSensitive: return ["type": "lessSensitive"]
         case .asSensitive: return ["type": "asSensitive"]
         case .finish(let f):
             return ["type": "finish", "reason": f.reason.rawValue, "message": plain(f.message),
-                    "text": plain(f.text), "parentId": plain(f.parentId), "segments": f.segments,
-                    "missing": f.missing, "after": plain(f.after), "unsaved": plain(f.unsaved)]
+                    "code": plain(f.code), "text": plain(f.text), "parentId": plain(f.parentId),
+                    "missing": f.missing, "unheard": f.unheard]
+        case .over(let how):
+            switch how {
+            case .answered(let replyId, let entryId):
+                return ["type": "over", "reason": "answered", "replyId": plain(replyId), "entryId": plain(entryId)]
+            case .refused(let message, let code, let entryId):
+                return ["type": "over", "reason": "refused", "message": plain(message), "code": plain(code),
+                        "entryId": plain(entryId)]
+            case .recording(let why, let parentId):
+                return ["type": "over", "reason": "recording", "why": why.rawValue, "parentId": plain(parentId)]
+            case .leave: return ["type": "over", "reason": "leave"]
+            }
+        }
+    }
+
+    private static func plain(_ over: CallPicture.Over) -> JSON {
+        switch over {
+        case .finished(let reason, let message, let code):
+            return ["reason": reason.rawValue, "message": plain(message), "code": plain(code)]
+        case .answered(let replyId, let entryId):
+            return ["reason": "answered", "replyId": plain(replyId), "entryId": plain(entryId)]
+        case .refused(let message, let code, let entryId):
+            return ["reason": "refused", "message": plain(message), "code": plain(code), "entryId": plain(entryId)]
+        case .recording(let why): return ["reason": "recording", "why": why.rawValue]
+        case .leave: return ["reason": "leave"]
         }
     }
 
     static func plain(_ view: CallPicture) -> JSON {
         ["state": view.state.rawValue, "muted": view.muted, "blocked": plain(view.blocked),
          "words": plain(view.words), "loore": plain(view.loore), "note": plain(view.note),
-         "over": view.over.map { ["reason": $0.reason.rawValue, "message": plain($0.message)] as Any } ?? NSNull(),
-         "node": plain(view.node)]
+         "over": view.over.map { plain($0) as Any } ?? NSNull(),
+         "node": plain(view.node)].merging(view.last ? ["last": true] : [:]) { $1 }
     }
 
     private static func isSame(_ a: Any, _ b: Any) -> Bool { (a as? NSObject)?.isEqual(b) ?? false }
@@ -124,10 +154,6 @@ enum CallConformance {
                     continue
                 }
                 let parts = step as? [Any] ?? []
-                if parts.first as? String == "unheard" {
-                    if engine.hasUnheard != flag(parts[1]) { return differs(parts[1], engine.hasUnheard) }
-                    continue
-                }
                 place = (parts[parts.first is String ? 1 : 2] as? JSON).map {
                     CallPosition(part: int($0["part"]) ?? 0, share: number($0["share"]) ?? 0)
                 }
@@ -160,9 +186,13 @@ enum CallConformance {
             "ANSWER_MS": CallRules.answer, "KEEP_MS": CallRules.keep,
             "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "HOLD_MS": CallRules.hold,
             "TURN_OVER_MS": CallRules.turnOver,
-            "WRONG_STOPS": Double(CallRules.wrongStops), "NO_ECHO_MS": CallRules.noEcho,
-            "ENDING_MS": CallRules.ending, "WORDLESS": Double(CallRules.wordless),
+            "WRONG_STOPS": Double(CallRules.wrongStops), "START_WITHIN_MS": CallRules.startWithin, "START_AGAIN_MS": CallRules.startAgain,
+            "NO_ECHO_MS": CallRules.noEcho,
+            "STOP_HEARD_MS": CallRules.stopHeard,
+            "ENDING_MS": CallRules.ending, "STOP_TROUBLE_MS": CallRules.stopTrouble,
+            "PLAIN_AFTER_MS": CallRules.plainAfter, "WORDLESS": Double(CallRules.wordless),
             "SENSITIVE_AGAIN_MS": CallRules.sensitiveAgain, "UNHEARD_SOUND_MS": CallRules.unheardSound,
+            "UNWRITTEN_MS": CallRules.unwritten,
             "ECHO_BEGINS_MS": CallRules.echoBegins, "ECHO_LASTS_MS": CallRules.echoLasts,
             "BACK_MS": CallRules.back, "RECONNECTING_AFTER_MS": CallRules.reconnectingAfter,
             "SAID_BEFORE": Double(CallRules.saidBefore), "SAID_AFTER": Double(CallRules.saidAfter),
@@ -242,7 +272,10 @@ enum CallConformance {
             "RISE_MS": CallVoice.riseMs, "FAINTEST": CallVoice.faintest,
             "BEGIN_FRAMES": Double(CallVoice.beginFrames), "END_MS": CallVoice.endMs,
             "OVER_LOORE": CallVoice.overLoore, "OVER_LOORE_STEP": CallVoice.overLooreStep,
-            "OVER_LOORE_MOST": CallVoice.overLooreMost, "STEADY_MS": CallVoice.steadyMs,
+            "LEAK_AT_FIRST": CallVoice.leakAtFirst, "LEAK_MOST": CallVoice.leakMost,
+            "OVER_LEAK": CallVoice.overLeak, "OVER_LEAK_FRAMES": Double(CallVoice.overLeakFrames),
+            "STILL_OVER_LEAK": CallVoice.stillOverLeak, "LEARN_LEAK": CallVoice.learnLeak,
+            "FORGET_LEAK": CallVoice.forgetLeak, "RECOVER_MS": CallVoice.recoverMs, "STEADY_MS": CallVoice.steadyMs,
             "STEADY": CallVoice.steady, "WINDOW_MS": CallVoice.windowMs, "LEARN_UP": CallVoice.learnUp,
             "TONE": CallVoice.tone, "TONE_FRAMES": Double(CallVoice.toneFrames),
             "TONE_WITHIN": Double(CallVoice.toneWithin), "TONELESS_MS": CallVoice.tonelessMs,
@@ -272,6 +305,9 @@ enum CallConformance {
                     if got != change { return differs(got as Any) }
                 } else if let asked = step as? JSON {
                     if let dip = number(asked["dip"]), dip != detector.dip { return differs(detector.dip) }
+                    if let leak = number(asked["leak"]), abs(leak - detector.leak) > 1e-4 {
+                        return differs(detector.leak)
+                    }
                     if let room = number(asked["room"]), abs(room - (detector.room ?? 0)) > 1e-4 {
                         return differs(detector.room as Any)
                     }
@@ -281,6 +317,8 @@ enum CallConformance {
                     case "alone": detector.loore(false)
                     case "less": detector.lessSensitive()
                     case "as": detector.asSensitive()
+                    case "leaks": detector.leaks(fromTheLoudspeaker: true)
+                    case "no leak": detector.leaks(fromTheLoudspeaker: false)
                     case "reset": detector.reset()
                     default: return differs("unknown")
                     }

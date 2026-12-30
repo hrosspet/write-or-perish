@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordingDevice
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.model.DeletedAccount
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -67,8 +68,17 @@ class RecordingUploads(context: Context, private val app: AppState, private val 
 
     val log = RecordingLog(File(appContext.noBackupFilesDir, "recording-logs"))
 
+    /** What was said before the server had opened a recording for it, when Voice was left meanwhile. */
+    val unopened = UnopenedRecordings(
+        File(appContext.noBackupFilesDir, "voice-unopened"), uploader, scope,
+        backend, makeEncoder = { MediaCodecAacEncoder() }, notes = log,
+    )
+
     /** What a killed app, or a sign-out the person did not ask for, left of this account's recordings is sent and released. */
-    override fun signedIn(account: Int) = uploader.resumePending(account)
+    override fun signedIn(account: Int) {
+        uploader.resumePending(account)
+        unopened.sendAll()
+    }
 
     override fun hasInHand(sessionId: String): Boolean = uploader.hasInHand(sessionId)
 
@@ -87,21 +97,26 @@ class RecordingUploads(context: Context, private val app: AppState, private val 
     }
 
     override fun signedOutByPerson(account: Int?) {
+        unopened.delete(account)
         uploader.reset(account)
         UploadWorker.cancelAll(appContext)
         log.deleteAll()
     }
 
-    override fun holdsUnsentAudio(account: Int?): Boolean = uploader.holdsUnsentAudio(account)
+    override fun holdsUnsentAudio(account: Int?): Boolean = uploader.holdsUnsentAudio(account) || unopened.holds(account)
 
     override fun signedOutBySystem(deleted: DeletedAccount?) {
+        if (deleted != null) unopened.delete(deleted.account) else unopened.hold()
         uploader.hold()
         UploadWorker.cancelAll(appContext)
         log.deleteAll()
         deleted?.let(uploader::accountDeleted)
     }
 
-    override fun accountDeleted(deleted: DeletedAccount) = uploader.accountDeleted(deleted)
+    override fun accountDeleted(deleted: DeletedAccount) {
+        unopened.delete(deleted.account)
+        uploader.accountDeleted(deleted)
+    }
 
     /** The app went to the background with no audio service running: pending chunks become WorkManager work. */
     fun handOffToBackground() {

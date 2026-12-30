@@ -362,7 +362,7 @@ Release build they are compiled out.
 | `-LooreResetState YES` | forget stored cookies and preferences |
 | `-LooreSkipUpdates YES` | don't show the Updates sheet |
 | `-LooreDebugAudioFile <path>` | feed an audio file to the recorder instead of the mic (voice mode and dictation); the file's end acts as Stop |
-| `-LooreDebugCallSound <folder>` | a live call's microphone and loudspeaker are files in this folder (`1.wav`, `2-over-25.wav`, …; what both said is written to `call.wav`), so a whole call runs in the simulator with no device |
+| `-LooreDebugCallSound <folder>` | the microphone and loudspeaker of a recording that is a live conversation are files in this folder (`1.wav`, `2-over-25.wav`, …; what both said is written to `call.wav`), so a whole conversation runs in the simulator with no device |
 | `-LooreDebugVoiceAutoStart YES` | with `-LooreDebugAudioFile` and `-LooreRoute /voice`: start recording at once |
 | `-LooreDebugListenNode <id>` | play a node's audio in the global player at launch (the speaker icon's path; billed if the node has no audio yet) |
 | `-LooreDebugImportFile <path>` + `-LooreDebugImportKind markdown\|claude\|chatgpt\|twitter` | Import page: a "Debug: import …" button that imports that file instead of opening the file picker |
@@ -410,7 +410,7 @@ xcodebuild -project Loore.xcodeproj -scheme LooreUITests \
 | `ArtifactDeleteUITests` (#603) | a long press on each kind of bubble: Edit and Delete on custom artifacts, Edit only on built-ins, the digest, Profile and Todo, no menu on "+"; Edit from the menu opens each form; the delete dialog (Cancel, unsaved edits); deleting the open, a not-open and the last bubble; a link to a deleted artifact; dark and light | makes three custom artifacts (`landlord-case`, `loore-development-map`, `winter-solstice-gathering`) through the API and deletes them; skips when the user already has one of those names. `LOORE_BACKEND_URL` for a backend other than :5010 |
 | `TextModeDraftUITests` (#425, #427) | Reflect home → Text → Send (auto-generate off) or Discard → back → Text again: the text must not come back as the draft | Send right after typing: `LOORE_BACKEND_URL=http://localhost:5099` with `python3 scripts/delay_proxy.py` running (production-like latency; without it the race cannot fail locally). Send or Discard next to a dead Voice session: `state clear_top_drafts dead_voice_session` before each test. The test user's sent entries stay in the Log |
 | `SelectCopyUITests` (2026-11-10) | Selecting reading text: a long press on a word of a reply, the end handle dragged into the next paragraph, Copy, then Paste in the Log's search field shows exactly that part; no keyboard; a tap outside clears the selection; a link in the text still opens; a tap on an expanded reply card's text still opens the reply; a range of the profile | makes an entry and a markdown reply through the API and deletes them; the profile step skips without a profile. Coordinates assume an iPhone 17 at the default text size |
-| `CallUITests` (2026-12-23) | a live call from the Voice screen to its thread in the Log: the explanation, every state, speaking over Loore, a long silence, Mute, the places, a phone call, a lost connection, the last words without a connection, refusals, the sign-in that ends, a link to a call with and without live calls | no backend, no model, no sound aloud: see "A live call in the simulator" |
+| `CallUITests` (2026-12-29) | recordings that are live conversations: Record, every state, speaking over Loore, Stop and the usual reply, live again; Mute, the places, a phone call, a lost connection; a recording that goes on alone; a server that opens the recording late; "just listen"; refusals; the switch off, the old `/call` link; the lock screen; three minutes of silence | no backend, no model, no sound aloud: see "A live conversation in the simulator" |
 | `CirclesUITests` (2026-11-11) | Circles with fake users: the add-person dialog, the rename form and the new-circle form; the picker's readers sentence and Share button; the "discussion leading up to this node" toggle in the edit form; the readers popover; the dialogs before a typed reply and before an AI reply (with and without the artifacts sentence); a shared AI reply and an "Only me" one; a shared prompt for a reader; the share note in Updates; the reply form under one's own Only-me AI reply | a scratch backend with stubbed model calls, never the Docker stack: `LOORE_E2E_DIR` (its `cookies.json` keyed `anna` / `ben` / `chidi` and `ids.json` with `entry`, `agentic_turn`, `prompt`, `bens_private_ai`, `bens_agentic_private_ai`, `bens_private_note`; a fourth user `dana` in "Close friends" added with "Only new entries" after the entry was shared), `LOORE_BACKEND_URL`, optionally `LOORE_FRONTEND_URL`. Skips without `LOORE_E2E_DIR`. Each run adds AI replies under ben's own Only-me nodes (`bens_private_ai`, `bens_agentic_private_ai`, `bens_private_note`); a reader has no LLM Response under `agentic_turn` (the public rule, 2026-11-12) |
 | `ErrandUITests` (A.240) | An errand: the offer, the questions, the note (a change, a lost connection, a change of the last moment that goes out with "Send it"), the way, back, the entry in the session, "That's what I needed"; "Not now"; Stop, send it again, delete; a provider that fails; the Voice screen's offer; Home's line; errands off; reading a long entry to its end without a jump back; "Read all of it in your session", there and back, and straight after "Send it" | a server whose providers are played (nothing is billed) and its person: `LOORE_BACKEND_URL`, `LOORE_SESSION_COOKIE`, `LOORE_ERRAND_OFFER` (`/node/<id>` of a reply with an offer), `LOORE_ERRAND_ROUTE` (`/errands/<id>`), `LOORE_ERRAND_FLAGS`; the head of the file says which test needs which |
 
@@ -425,23 +425,25 @@ holding `notes.zip` (two `.md` files containing "M4 import test"),
 `notazip.zip`. No test opens the Commons tab locally: it lists other users' public
 posts.
 
-### A live call in the simulator
+### A live conversation in the simulator
 
 `scripts/call_server.js <folder> [port]` stands in for Loore's server and the transcription service.
 The folder holds the person's sound files and `conversation.json` (the words in each file by second, and
 what Loore answers; the format is at the top of the script). The transcription knows the files by their
-samples, so it understands exactly the sound that arrived. Loore's voice is made by macOS `say` into files.
+samples, so it understands exactly the sound that arrived. Loore's voice is made by macOS `say` into files; the
+reply after Stop is a silent file. For `testJustListen` one of the folder's answers is `[silent until stop]`, for
+`testSilence` the folder has no sound files.
 
 ```sh
 node scripts/call_server.js <folder> 5091 &
 TEST_RUNNER_LOORE_CALL_SERVER=http://127.0.0.1:5091 TEST_RUNNER_LOORE_CALL_SOUND=<folder> \
 TEST_RUNNER_LOORE_SCREENSHOT_DIR=/tmp/loore-shots \
 xcodebuild -project Loore.xcodeproj -scheme LooreUITests \
-  -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:LooreUITests/CallUITests/testWholeCall test
+  -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:LooreUITests/CallUITests/testWholeConversation test
 ```
 
 `LOORE_THEME`, `LOORE_TEXT_SIZE` (`AccessibilityL`) and `LOORE_LANDSCAPE` give a run another look. What both
-said is written to `<folder>/call.wav` (the person left, Loore right) when a call ends. With files for sound there
+said is written to `<folder>/call.wav` (the person left, Loore right) at Stop. With files for sound there
 is no audio session, so a phone call is played by a notification:
 `xcrun simctl spawn booted notifyutil -p org.loore.debug.call.hold`, and `.over` when it has ended.
 
@@ -509,6 +511,23 @@ Account → Voice → "Sound while Loore thinks" on Soft.
       locked) continues the same recording; the transcript contains both parts. If ▶ on
       the activity cannot restart the microphone, a notification says so.
 - [ ] **Siri / another app takes the mic.** Same as the call: pause + notification.
+- [ ] **Recordings that are live conversations (A.258; an account with live calls on the
+      server).** (a) *Echo.* On the loudspeaker at a usual volume, say nothing while Loore
+      speaks: it doesn't interrupt itself. Then speak over it: it gets quieter, and stops.
+      (b) *Locked.* Record, lock, talk for a few minutes: Loore answers; Mute, Unmute and
+      Stop on the Live Activity work, and the usual reply plays after Stop. (c) *Headphones.*
+      Start with AirPods, take them out: the sound goes to the earpiece, not the
+      loudspeaker; put them back. Is Loore's voice good enough over Bluetooth (HFP)?
+      (d) *A phone call* of a few seconds, and one of more than three minutes: live goes on
+      after the first; after the second "Continue" goes on with the same recording. (e)
+      *No network* in the middle of a sentence, for a minute: the state says "Recording",
+      and the reply after Stop knows everything that was said. (f) "Just listen": nothing is
+      said until Stop, also after long pauses. (g) *Heat and battery* after 30 minutes.
+      (h) *Stop as Loore begins*, within its first second: the orange dot goes off, and the
+      answer goes on to its end. How long is the gap, and is it as loud as before? Stop
+      once more: silence. (i) *No network from the start.* Airplane mode, Record, speak for
+      five seconds: "What you said is kept" on the screen and aloud, and below Record.
+      Airplane mode off, open Voice again: it is offered as unfinished.
 - [ ] **Lock-screen controls in each phase.** Recording (Live Activity ‖ / ▶ and ■;
       with Live Activities off in Settings → Loore: Now Playing play/pause/⏭), thinking
       (Now Playing shows "Voice…" with every button greyed out; ideally the ±10 s

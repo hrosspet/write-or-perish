@@ -72,6 +72,7 @@ import org.loore.app.feature.write.PinnedFormActionsHost
 import org.loore.app.feature.write.NodeFormSheet
 import org.loore.app.markdown.MarkdownStyle
 import org.loore.app.markdown.QuotedContent
+import org.loore.app.markdown.SpokenOverAnswer
 import org.loore.app.state.SessionModels
 import org.loore.core.feature.Errands
 import org.loore.core.feature.NodeFormConfig
@@ -93,13 +94,13 @@ import org.loore.core.text.LooreDateFormat
 
 /** What a card shows for an ancestor and a reply (`BubbleData(AncestorNode)`, `BubbleData(TreeNode)`). */
 fun BubbleData.Companion.of(n: AncestorNode) = BubbleData(
-    id = n.id, content = n.content, preview = n.preview, deleted = n.deleted, username = n.username ?: "",
+    id = n.id, content = n.spokenOver?.saidOnly ?: n.content, preview = n.preview, deleted = n.deleted, username = n.username ?: "",
     llmModel = n.llmModel, byLoore = n.byLoore, createdAt = n.createdAt, childCount = n.childCount, promptKey = n.systemPrompt.promptKey,
     isPublic = n.privacyLevel == PrivacyLevel.PUBLIC,
 )
 
 fun BubbleData.Companion.of(n: TreeNode) = BubbleData(
-    id = n.id, content = n.content, deleted = n.deleted, inaccessible = n.inaccessible, username = n.username ?: "",
+    id = n.id, content = n.spokenOver?.saidOnly ?: n.content, deleted = n.deleted, inaccessible = n.inaccessible, username = n.username ?: "",
     llmModel = n.llmModel, byLoore = n.byLoore, origin = n.origin, createdAt = n.createdAt, childCount = n.childCount,
     promptKey = n.systemPrompt.promptKey, isPublic = n.privacyLevel == PrivacyLevel.PUBLIC,
 )
@@ -396,15 +397,19 @@ private fun FocalSection(
                                 shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance, quotes = state.quotes)
                         }
                     } else {
-                        QuotedContent(
-                            content = replyText,
-                            style = MarkdownStyle.focal,
-                            onLink = onLink,
-                            shareGuidance = prompt.shareGuidance,
-                            externalGuidance = prompt.externalContentGuidance,
-                            quotes = state.quotes,
-                            context = prompt.contextArtifacts,
-                        )
+                        val answer: @Composable (String, Boolean) -> Unit = { text, isNeverSaid ->
+                            QuotedContent(
+                                content = text,
+                                style = MarkdownStyle.focal.copy(neverSaid = isNeverSaid),
+                                onLink = onLink,
+                                shareGuidance = prompt.shareGuidance,
+                                externalGuidance = prompt.externalContentGuidance,
+                                quotes = state.quotes,
+                                context = prompt.contextArtifacts,
+                            )
+                        }
+                        val parts = node.spokenOver
+                        if (parts != null) SpokenOverAnswer(parts, text = answer) else answer(replyText, false)
                     }
                 }
                 if (offered) ErrandOffer(node.id, node.content, node.toolCallsMeta, app, models)

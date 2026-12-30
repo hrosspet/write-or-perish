@@ -44,6 +44,8 @@ class SpokenRefusalTest {
         assertEquals("Loore doesn't reply on an account without a subscription. Your recording is saved.", SpokenRefusal.NO_SUBSCRIPTION.text)
         // This phone's own (#1032), as the web's.
         assertEquals("Recording didn't start. Loore can't be reached.", SpokenRefusal.NOT_REACHED.text)
+        assertEquals("Loore can't be reached. What you said is kept.", SpokenRefusal.NOT_REACHED_KEPT.text)
+        assertFalse(SpokenRefusal.NOT_REACHED_KEPT.hasClip)
         for (refusal in SpokenRefusal.entries) {
             assertFalse(refusal.code, refusal.text.any { it.isDigit() })
             val words = if (refusal.isAccessEnded) {

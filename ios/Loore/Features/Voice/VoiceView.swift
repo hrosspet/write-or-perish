@@ -14,6 +14,9 @@ import SwiftUI
 /// the last message, stops the reply, and starts a live glean; the gleaning then
 /// opens in text mode and is never read aloud.
 ///
+/// Where the account has it, a recording is a live conversation (docs/LIVE-CALL.md):
+/// the same press on Record, and `LiveScreen` while it records.
+///
 /// Changes waiting for approval (Peter, 2026-11-12): when the thread holds a
 /// write tool call waiting for the user (`VoiceApproval`), the record and
 /// Continue buttons are off with a line saying why, and the thread screen's
@@ -80,6 +83,11 @@ struct VoiceView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
+            if showsLiveScreen {
+                LiveScreen(voice: voice, call: app.audio.call,
+                           question: prompt,
+                           elapsed: voice.elapsed)
+            } else {
             GeometryReader { viewport in
                 ScrollView {
                     if typeSize.isAccessibilitySize {
@@ -103,7 +111,8 @@ struct VoiceView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
             }
-            if !typeSize.isAccessibilitySize {
+            }
+            if !typeSize.isAccessibilitySize || showsLiveScreen {
                 HStack(alignment: .top, spacing: 16) {
                     returnNote
                     Spacer(minLength: 0)
@@ -127,6 +136,8 @@ struct VoiceView: View {
         .onChange(of: voice.approvalDialogDue) { _, due in
             if due { openDueApprovalDialog() }
         }
+        // Something said in a live conversation is only in its recording: offered.
+        .onChange(of: voice.interruptedLeft) { _, _ in Task { await checkInterrupted() } }
         .onAppear(perform: appear)
         // Back from the pages over this one: SwiftUI doesn't always call `onAppear` then.
         .onChange(of: isUp) { _, up in if up, !ours || !app.audio.voiceScreenVisible { appear() } }
@@ -134,9 +145,16 @@ struct VoiceView: View {
         .onChange(of: isUp && !ours && !voice.recordingRuns) { _, free in if free { appear() } }
         .onDisappear(perform: disappear)
         .task(id: renewed) {
+            app.audio.unopened.send()
             await checkAvailability()
             await checkInterrupted()
         }
+    }
+
+    /// While it records, an account with the live conversation has its screen, also when
+    /// the recording goes on without the conversation.
+    private var showsLiveScreen: Bool {
+        ours && recoveryChecked && availabilityChecked && voice.phase == .recording && app.capabilities.liveCall
     }
 
     // MARK: Phases
@@ -152,7 +170,10 @@ struct VoiceView: View {
         } else {
             switch voice.phase {
             case .ready:
-                if let block = aiBlock { aiBlockView(block) } else { recordingPhase }
+                VStack(spacing: 0) {
+                    if let block = aiBlock { aiBlockView(block) } else { recordingPhase }
+                    if !app.audio.unopened.waiting.isEmpty { keptOnThisPhone }
+                }
             case .recording: recordingPhase
             case .processing: processingPhase
             case .playback: playbackPhase
@@ -190,9 +211,13 @@ struct VoiceView: View {
                           hasMessage: voice.hasRecordedMessage)
     }
 
+    private var prompt: String? {
+        asksForGlean ? GleanSources.question
+            : Self.prompt(question: app.user?.freePeriod?.question, threadId: threadId, spoken: questionSpoken)
+    }
+
     @ViewBuilder private var promptText: some View {
-        if let prompt = asksForGlean ? GleanSources.question
-            : Self.prompt(question: app.user?.freePeriod?.question, threadId: threadId, spoken: questionSpoken) {
+        if let prompt {
             Text(prompt)
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
@@ -256,7 +281,6 @@ struct VoiceView: View {
             .accessibilityIdentifier("voice.record")
             approvalLine
             gleanButton
-            startCallLink
         } else if voice.isPaused && !voice.isStopping {
             VoiceRoundButton(action: { voice.resumeRecording() }) {
                 Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(LooreColor.accent)
@@ -274,6 +298,38 @@ struct VoiceView: View {
             .accessibilityLabel("Stop and send")
             .accessibilityIdentifier("voice.stop")
         }
+    }
+
+    /// What was said into recordings the server hasn't opened yet. Opening Voice tries
+    /// again, so there is no button for that.
+    private var keptOnThisPhone: some View {
+        VStack(spacing: 24) {
+            Text(UnopenedRecordings.heading)
+                .font(LooreFont.serif(16, .light, italic: true, relativeTo: .title3))
+                .foregroundStyle(LooreColor.textSecondary)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(app.audio.unopened.waiting) { kept in
+                VStack(spacing: 6) {
+                    Text(kept.line)
+                        .monospacedDigit()
+                        .foregroundStyle(LooreColor.textSecondary)
+                    Text(kept.why)
+                        .foregroundStyle(LooreColor.textMuted)
+                        .lineSpacing(4)
+                    Button("Discard") { app.audio.unopened.discard(kept.id) }
+                        .buttonStyle(RecoveryButtonStyle(accent: false))
+                        .padding(.top, 10)
+                        .accessibilityLabel("Discard what you said, \(kept.line)")
+                        .accessibilityIdentifier("voice.kept.discard")
+                }
+                .font(LooreFont.sans(13.6, .light))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("voice.kept")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 320)
+        .padding(.top, 48)
     }
 
     private var processingPhase: some View {
@@ -380,31 +436,6 @@ struct VoiceView: View {
             .accessibilityLabel(line)
             .accessibilityHint("Opens the changes to approve or reject")
             .accessibilityIdentifier("voice.approvals.line")
-        }
-    }
-
-    /// A live call in this thread, or a new one (`docs/LIVE-CALL.md`). The press
-    /// starts it, once a call has been explained. Off where Record is.
-    @ViewBuilder private var startCallLink: some View {
-        if app.capabilities.liveCall {
-            let isOff = !online || voice.isGleaning || voice.approvalWaiting
-            Button {
-                app.audio.call.press()
-                app.open(.call(nodeId: (ours ? voice.lastReplyNodeId ?? voice.threadParentId : nil) ?? routeThreadId))
-            } label: {
-                Text("Start a call")
-                    .font(LooreFont.sans(14.4, .light))
-                    .foregroundStyle(LooreColor.textSecondary)
-                    .underline(color: LooreColor.borderHover)
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 12)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isOff)
-            .opacity(isOff ? 0.5 : 1)
-            .padding(.top, 20)
-            .accessibilityIdentifier("voice.startCall")
         }
     }
 
@@ -526,7 +557,7 @@ struct VoiceView: View {
             Task {
                 // Before the claim (#388): a continue whose microphone is off
                 // leaves the recording to the device that has it.
-                if app.audio.usesDebugAudioFile {
+                if app.audio.usesDebugSound {
                     voice.resumeInterrupted(draft)
                 } else if await app.audio.ensureMicrophone() {
                     voice.resumeInterrupted(draft)

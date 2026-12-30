@@ -356,6 +356,20 @@ class ThreadPageTest : StubbedAppTest() {
         model.stop()
     }
 
+    /** A live conversation's reply, spoken over while the page was open: its page names only what was said. */
+    @Test
+    fun aCompletedReplyThatWasSpokenOver() = test {
+        val model = watch(
+            """{"node_id":77,"status":"completed","content":"I hear you. More.",
+                "interrupted":{"said":"I hear you.","line":"You spoke here. Loore didn't say the rest:","rest":"More."}}""",
+        )
+        assertTrue(eventually { model.node?.llmTaskStatus == TaskStatus.COMPLETED })
+        assertEquals("More.", model.node?.spokenOver?.rest)
+        assertEquals("I hear you.", model.tabTitle)
+        assertEquals("editing has all of it", "I hear you. More.", model.target(model.node!!).content)
+        model.stop()
+    }
+
     @Test
     fun aReplyThatContinuesOpensTheNextNodeWithItsDataInHand() = test {
         val model = watch("""{"node_id":77,"status":"completed","content":"Let me look.","continuation_node_id":78}""")

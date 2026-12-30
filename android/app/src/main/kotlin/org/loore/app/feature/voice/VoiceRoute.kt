@@ -8,13 +8,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
-import org.loore.app.call.CallPermissions
 import org.loore.app.state.AppContainer
 import org.loore.app.state.SessionModels
 import org.loore.core.nav.AppRoute
@@ -43,7 +44,7 @@ fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int
         object : VoiceScreenHost {
             override suspend fun ensureMicrophone(): Boolean {
                 // A debug build reading a file needs no microphone (the iPhone's debug file source).
-                if (audio.debugAudioFile != null) return true
+                if (audio.usesDebugSound) return true
                 return org.loore.core.audio.MicrophoneAccess.ensure(
                     granted = granted(context, Manifest.permission.RECORD_AUDIO),
                     request = {
@@ -58,18 +59,20 @@ fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int
             override suspend fun requestNotificationPermission() {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
                 if (granted(context, Manifest.permission.POST_NOTIFICATIONS)) return
-                val prefs = CallPermissions.prefs(context)
-                // Asked once, at the first record tap or call; the system remembers a refusal.
-                if (prefs.getBoolean(CallPermissions.ASKED_NOTIFICATIONS, false)) return
-                prefs.edit().putBoolean(CallPermissions.ASKED_NOTIFICATIONS, true).apply()
+                val prefs = context.getSharedPreferences("loore_device", android.content.Context.MODE_PRIVATE)
+                // Asked once, at the first record tap; the system remembers a refusal.
+                if (prefs.getBoolean(ASKED_NOTIFICATIONS, false)) return
+                prefs.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply()
                 val answer = CompletableDeferred<Boolean>().also { pending[1] = it }
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 answer.await()
             }
 
-            override fun callPressed() = audio.call.press()
-
             override fun voiceScreenVisible(visible: Boolean) = audio.setVoiceScreenVisible(visible)
+
+            override val waiting get() = container.uploads.unopened.waiting
+
+            override fun discardWaiting(name: String) = container.uploads.unopened.discard(name)
         }
     }
     val scope = rememberCoroutineScope()
@@ -96,7 +99,17 @@ fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int
         onDispose { model.disappear() }
     }
     LaunchedEffect(model) { model.load() }
-    VoiceScreen(model, audio.inputLevel, proposal = { content, nodeId, meta ->
+    val actions = remember(audio) {
+        LiveActions(
+            stop = audio.voice::stop, mute = audio.voice::mute, goOn = { audio.call.goOn() },
+            resume = audio.voice::resumeRecording, choose = audio.call::choose,
+        )
+    }
+    val live: LiveRecordingSlot = { turn, question ->
+        val state by audio.call.state.collectAsState()
+        LiveRecording(turn, state, audio.call.wave, question, actions)
+    }
+    VoiceScreen(model, audio.inputLevel, live, proposal = { content, nodeId, meta ->
         VoiceProposal(container, models, audio.voice, content, nodeId, meta)
     }, errand = { content, nodeId, meta ->
         // The session goes on: the note is a link, not the next page (A.240).
@@ -152,6 +165,8 @@ private fun VoiceProposal(
         if (route is AppRoute.Thread) models.openThread(route.id) else app.open(route)
     })
 }
+
+private const val ASKED_NOTIFICATIONS = "loore_asked_notifications"
 
 private fun granted(context: android.content.Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED

@@ -776,7 +776,6 @@ final class AppState {
     // MARK: Navigation
 
     func open(_ route: AppRoute) {
-        let route = RouteDestination.shown(route, liveCall: capabilities.liveCall)
         if case .webPage(let path) = route, phase == .signedIn, isApproved,
            let permalink = AppRoute.permalink(in: path) {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
@@ -1013,7 +1012,7 @@ final class AppState {
 
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
         signIns += 1
-        audio.signedOut(unsentAudio: unsentAudio)
+        let holdsUnopened = audio.signedOut(unsentAudio: unsentAudio)
         writings.signedOut(unsentAudio)
         recordingSettings.forget()
         user = nil
@@ -1040,6 +1039,7 @@ final class AppState {
         homeAfterStart = false
         router.reset()
         toasts.clear()
+        if holdsUnopened, case .keep = unsentAudio { toasts.show(UnopenedRecordings.signedOutMessage, duration: 8) }
         nodeTitles.reset()
         artifacts.reset()
         errands.reset()
@@ -1103,7 +1103,6 @@ final class AppState {
                 if let deleted { accountIsDeleted(deleted) }
                 return
             }
-            if audio.call.waitsWithSignOut(event) { return }
             Task { await signOutLocally(deleted: deleted) }
         case _ where !isOfThisSignIn: break
         case .spendCapped(let message):

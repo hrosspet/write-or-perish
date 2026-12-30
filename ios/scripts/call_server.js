@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * A stand-in for Loore's server and the transcription service, for a whole live
- * call without a model, a microphone or a payment (docs/LIVE-CALL.md, "iPhone").
+ * A stand-in for Loore's server and the transcription service, for whole live
+ * conversations and the recordings along with them, without a model, a microphone
+ * or a payment (docs/LIVE-CALL.md, "iPhone").
  *
  *   node ios/scripts/call_server.js <folder> [port]
  *
@@ -14,8 +15,10 @@
  * The transcription knows them by their samples: a word is understood when the
  * sound at its second has arrived. The reply is the last one whose word was said,
  * else "[listening]" (Loore waits), and "silent" is what it says when the person
- * says nothing more. Its speech is made by macOS `say` into files
- * in <folder>/voice, never aloud.
+ * says nothing more. "[silent until stop]" as an answer: Loore only listens from then
+ * on. Its speech is made by macOS `say` into files in <folder>/voice, never aloud; the
+ * usual spoken reply after Stop is a silent file of the same length. The recording
+ * can't be understood here: its text is every word that was understood and never sent.
  *
  * GET /test: what has happened. POST /test {"down": true, …} changes `mode`.
  */
@@ -34,15 +37,20 @@ const MODEL = 'claude-opus-5.5';
 
 const mode = {
   down: false, // no connection at all
-  start: null, // a refusal of the start: none | hour | limit | thread
-  startTakes: 0, // ms until a start is answered
+  start: null, // a refusal of the conversation's start: none | hour | limit | thread
+  record: null, // a refusal of the recording's start, the same
+  startTakes: 0, // ms until the conversation's start is answered
   turn: null, // a refusal of a turn: limit
   signedOut: false, // 401 for everything
   aiUsage: 'chat',
   liveCall: true,
   firstWord: 900, // ms until a reply begins
+  openAfter: 0, // ms until a recording is open
+  startAfter: 0, // ms until the start of a conversation is answered
+  offers: false, // recordings that were left are offered as unfinished
 };
 const events = [];
+const unsent = []; // words that were understood, and are in no entry
 const t0 = Date.now();
 const note = (what, more = {}) => events.push({ at: (Date.now() - t0) / 1000, what, ...more });
 
@@ -142,6 +150,7 @@ function transcribe(socket) {
       const transcript = done.words.join(' ');
       setTimeout(() => {
         note('understood', { transcript, seconds: Math.round(done.seconds * 10) / 10 });
+        if (transcript) unsent.push(transcript);
         say('conversation.item.input_audio_transcription.completed', { item_id: done.id, transcript });
       }, 500);
     }
@@ -164,9 +173,18 @@ function add(parent, type, content, at = new Date().toISOString()) {
 });
 
 const childrenOf = (id) => [...nodes.values()].filter((n) => n.parent === id);
+// An answer that was spoken over, at the border between two words.
+function interrupted(n) {
+  if (n.heard === undefined || n.heard >= n.content.length) return {};
+  const at = n.heard === 0 ? 0 : n.content.lastIndexOf(' ', n.heard);
+  const [said, rest] = [n.content.slice(0, Math.max(0, at)).trim(), n.content.slice(Math.max(0, at)).trim()];
+  const line = said ? 'You spoke here. Loore didn\'t say the rest:' : 'You spoke before Loore did. It would have said:';
+  return rest ? { interrupted: { said, line, rest } } : {};
+}
 const base = (n) => ({
   id: n.id,
   content: n.content,
+  ...interrupted(n),
   node_type: n.type,
   user_id: n.type === 'llm' ? 30 : 5,
   username: n.type === 'llm' ? MODEL : user,
@@ -209,6 +227,14 @@ function speech(text) {
   if (!fs.existsSync(file)) execFileSync('say', ['-o', file, '--data-format=LEI16@24000', text]);
   return { url: `/media/voice/${name}`, seconds: samplesOf(file).length / 24000 };
 }
+// As long, and nothing to hear: the app plays it by the Mac's loudspeaker.
+function quiet(text) {
+  const name = path.basename(speech(text).url);
+  const data = fs.readFileSync(path.join(folder, 'voice', name));
+  data.fill(0, data.indexOf('data') + 8);
+  fs.writeFileSync(path.join(folder, 'voice', `quiet-${name}`), data);
+  return { audio_url: `/media/voice/quiet-${name}`, duration: samplesOf(path.join(folder, 'voice', name)).length / 24000 };
+}
 const partsOf = (text) => {
   const sentences = text.match(/[^.?!]+[.?!]+\s*/g) || [text];
   return [sentences[0], sentences.slice(1).join('')].filter(Boolean);
@@ -218,8 +244,9 @@ function answer(entry, silent) {
     || (silent && ['', conversation.silent || 'Take your time.']);
   const reply = add(entry.id, 'llm', '');
   reply.status = 'processing';
-  if (!found) {
-    replies.set(reply.id, { listening: true, began: Date.now() });
+  const untilStop = !!found && found[1] === '[silent until stop]';
+  if (!found || untilStop) {
+    replies.set(reply.id, { listening: true, untilStop, began: Date.now() });
     nodes.delete(reply.id);
     note('Loore waits', { entry: entry.id });
   } else {
@@ -228,6 +255,14 @@ function answer(entry, silent) {
   }
   return reply.id;
 }
+// The usual Voice reply, after Stop or a recording.
+function usual(entry) {
+  const found = conversation.replies.filter(([word, text]) => entry.content.includes(word) && !text.startsWith('['));
+  const reply = add(entry.id, 'llm', (found.pop() || ['', conversation.afterStop || 'I have it all.'])[1]);
+  note('the usual reply', { entry: entry.id, reply: reply.id });
+  return reply.id;
+}
+
 // As the server's stream: the text as it is written, the parts as they are spoken.
 function stream(id, after, res) {
   const reply = replies.get(id);
@@ -235,7 +270,7 @@ function stream(id, after, res) {
   const send = (event, data, number) => res.write(
     `${number === undefined ? '' : `id: ${number}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const steps = [];
-  if (reply.listening) steps.push([mode.firstWord, () => send('listening', {})]);
+  if (reply.listening) steps.push([mode.firstWord, () => send('listening', reply.untilStop ? { until_stop: true } : {})]);
   else {
     let text = '';
     reply.parts.forEach((part, index) => {
@@ -262,6 +297,7 @@ const REFUSALS = {
   none: [403, { code: 'ai_usage_none', error: 'AI usage is set to None, so Loore can’t listen or answer. You can change it in Account.' }],
   hour: [429, { code: 'too_many_secrets', error: 'Too many calls were started in the last hour. You can call again in 12 minutes.', retry_after: 700 }],
   limit: [402, { code: 'spend_cap', error: 'You’ve reached this month’s limit.' }],
+  trouble: [502, { error: 'Bad gateway' }],
   thread: [409, { code: 'thread_too_long', error: 'This thread is too long for another reply. Start a new one.' }],
 };
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../LooreTests/Fixtures/${name}.json`)));
@@ -271,6 +307,7 @@ const me = () => ({
 });
 const secret = () => ({ value: 'secret', url: `ws://127.0.0.1:${port}/transcription`, expires_at: null, model: 'fake' });
 const answered = new Map(); // key: the first answer
+const recordings = new Map(); // session: {chunks, under, entry, reply, text, isOver}
 
 function route(method, url, body, headers) {
   const at = url.pathname.replace(/\/$/, '');
@@ -282,7 +319,10 @@ function route(method, url, body, headers) {
   if (at === '/api/updates') return [200, fixture('updates_empty')];
   if (at === '/api/log') return [200, { nodes: log(), has_more: false, next_cursor: null }];
   if (at === '/api/nodes/models') return [200, fixture('models')];
-  if (at === '/api/drafts/interrupted') return [200, []];
+  if (at === '/api/drafts/interrupted') {
+    const left = [...recordings].filter(([, r]) => mode.offers && r.isLeft && !r.isOver && r.chunks.length);
+    return [200, left.map(([session, r], id) => ({ id, session_id: session, label: 'Voice', content: '', has_stored_chunks: true, parent_deleted: false, chunk_count: r.chunks.length, parent_id: r.under, streaming_mime_type: 'audio/mp4', created_at: new Date(t0).toISOString() }))];
+  }
   if (at === '/api/drafts') return [404, { error: 'No draft' }];
   if (at === '/api/voice/timing/clock') return [200, { t: Date.now() / 1000 }];
   if (at === '/api/voice/timing') { note('timing', { reply: body.node_id, marks: body.marks, offset: body.offset_ms, rtt: body.rtt_ms }); return [200, {}]; }
@@ -298,9 +338,12 @@ function route(method, url, body, headers) {
       childrenOf(entry.id).forEach((child) => nodes.delete(child.id));
       entry.content = body.text;
     } else entry = add(body.parent_id ?? null, 'user', body.text);
-    note('turn', { entry: entry.id, parent: entry.parent, replaces: body.replaces ?? null, text: body.text, silent: !!body.silent });
+    unsent.length = 0;
+    note('turn', { entry: entry.id, parent: entry.parent, replaces: body.replaces ?? null, text: body.text, silent: !!body.silent, final: !!body.final });
+    const reply = mode.turn ? null : body.final ? usual(entry) : answer(entry, body.silent);
+    if (body.final) Object.assign(recordings.get(body.session) || {}, { isOver: true, text: '', entry: entry.id, reply });
     if (mode.turn) return [REFUSALS[mode.turn][0], { ...REFUSALS[mode.turn][1], entry_id: entry.id, reply_id: null }];
-    return [200, { entry_id: entry.id, reply_id: answer(entry, body.silent) }];
+    return [200, { entry_id: entry.id, reply_id: reply }];
   });
   if (at === '/api/call/stop') {
     const [node, reply] = [nodes.get(body.reply_id), replies.get(body.reply_id)];
@@ -308,14 +351,53 @@ function route(method, url, body, headers) {
     if (reply) reply.stopped = true;
     if (!node) return [200, { parent_id: null }];
     node.status = 'completed';
+    node.heard = body.heard;
     if (!node.content) { nodes.delete(node.id); return [200, { parent_id: node.parent }]; }
     return [200, { parent_id: node.id }];
   }
   if (at === '/api/call/end') return once(() => {
     const entry = body.text ? add(body.parent_id ?? null, 'user', body.text) : null;
     note('end', { entry: entry && entry.id, text: body.text ?? null });
+    if (entry) unsent.length = 0;
     return [200, { entry_id: entry && entry.id }];
   });
+  // What was answered is let go of.
+  if (at === '/api/call/recording') {
+    note('let go', { before: body.before, parent: body.parent_id });
+    Object.assign(recordings.get(body.session) || {}, { under: body.parent_id });
+    return [200, {}];
+  }
+
+  // The usual recording.
+  if (at === '/api/drafts/streaming/init') {
+    if (mode.record) return REFUSALS[mode.record];
+    const session = `recording-${recordings.size + 1}`;
+    recordings.set(session, { chunks: [], under: body.parent_id ?? null });
+    note('recording begins', { session, parent: body.parent_id ?? null });
+    return [200, { session_id: session, draft_id: recordings.size }];
+  }
+  const [, session, what] = at.match(/^\/api\/drafts\/streaming\/([^/]+)\/([a-z-]+)$/) || [];
+  if (session) {
+    const recording = recordings.get(session);
+    if (!recording) return [404, { error: 'Session not found' }];
+    if (what === 'audio-chunk') {
+      recording.chunks.push(Number(headers['content-length']));
+      note('chunk', { session, number: recording.chunks.length - 1, storeOnly: body.storeOnly });
+      return [202, {}];
+    }
+    if (what === 'finalize') {
+      const entry = add(recording.under, 'user', unsent.join(' ') || conversation.recorded || 'What I said in the recording.');
+      unsent.length = 0;
+      Object.assign(recording, { isOver: true, text: entry.content, entry: entry.id, reply: usual(entry) });
+      note('finalize', { session, entry: entry.id, text: entry.content, parent: entry.parent });
+      return [200, {}];
+    }
+    if (what === 'status') return [200, { session_id: session, streaming_status: recording.isOver ? 'completed' : 'recording', content: recording.text || '', chunks: [], user_node_id: recording.entry, llm_node_id: recording.reply }];
+    note(what, { session });
+    if (what === 'release') recording.isLeft = true;
+    if (what === 'discard') recordings.delete(session);
+    return [200, {}];
+  }
   const id = Number(at.split('/').find((x) => /^\d+$/.test(x)));
   if (/^\/api\/call\/entry\/\d+\/audio$/.test(at)) {
     nodes.get(id).audio = headers['content-length'];
@@ -323,6 +405,13 @@ function route(method, url, body, headers) {
     return [200, { entry_id: id }];
   }
   if (/^\/api\/nodes\/\d+$/.test(at)) return nodes.has(id) ? [200, detail(nodes.get(id))] : [404, { error: 'Node not found' }];
+  if (/llm-status$/.test(at)) {
+    const node = nodes.get(id);
+    return node ? [200, { node_id: id, status: 'completed', content: node.content, warnings: [], tts_streaming: false, tts_task_status: null }] : [404, { error: 'Node not found' }];
+  }
+  if (/^\/api\/nodes\/\d+\/tts$/.test(at)) return [202, { status: 'started' }];
+  if (at === '/api/tool-approvals') return [200, { approvals: [] }];
+  if (at === '/api/voice/approval-announcement') return [200, { count: 0 }];
   if (/resolve-quotes$/.test(at)) return [200, fixture('resolve_quotes_empty')];
   return [404, { error: 'Not found' }];
 }
@@ -333,7 +422,8 @@ const server = http.createServer((req, res) => {
   req.on('data', (piece) => pieces.push(piece));
   req.on('end', () => {
     let body = {};
-    try { body = JSON.parse(Buffer.concat(pieces)); } catch (_) { /* a recording, or nothing */ }
+    const sent = Buffer.concat(pieces);
+    try { body = JSON.parse(sent); } catch (_) { body = { storeOnly: sent.includes('name="store_only"') }; /* a recording, or nothing */ }
     const say = (status, answer) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(answer));
@@ -349,8 +439,17 @@ const server = http.createServer((req, res) => {
     if (mode.down) return req.socket.destroy();
     if (mode.signedOut) return say(401, { error: 'Unauthorized' });
     if (url.pathname.startsWith('/media/voice/')) {
-      res.writeHead(200, { 'content-type': 'audio/wav' });
-      return res.end(fs.readFileSync(path.join(folder, 'voice', path.basename(url.pathname))));
+      // AVPlayer asks for parts of a file, and plays none that comes without them.
+      const data = fs.readFileSync(path.join(folder, 'voice', path.basename(url.pathname)));
+      const headers = { 'content-type': 'audio/wav', 'accept-ranges': 'bytes' };
+      const [, from, to] = (req.headers.range || '').match(/^bytes=(\d+)-(\d*)$/) || [];
+      if (from === undefined) {
+        res.writeHead(200, { ...headers, 'content-length': data.length });
+        return res.end(data);
+      }
+      const part = data.subarray(Number(from), to ? Number(to) + 1 : undefined);
+      res.writeHead(206, { ...headers, 'content-length': part.length, 'content-range': `bytes ${from}-${Number(from) + part.length - 1}/${data.length}` });
+      return res.end(part);
     }
     const follow = url.pathname.match(/^\/api\/call\/reply\/(\d+)$/);
     if (follow) {
@@ -360,10 +459,19 @@ const server = http.createServer((req, res) => {
       const last = req.headers['last-event-id'] ?? url.searchParams.get('after');
       return stream(id, last ? Number(last) : -1, res);
     }
+    const spoken = url.pathname.match(/^\/api\/sse\/nodes\/(\d+)\/tts-stream$/);
+    if (spoken && nodes.has(Number(spoken[1]))) {
+      const { content } = nodes.get(Number(spoken[1]));
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(`event: chunk_ready\ndata: ${JSON.stringify({ chunk_index: 0, ...quiet(content) })}\n\n`);
+      return res.end(`event: all_complete\ndata: ${JSON.stringify({ continuation_node_id: null, preview: content.slice(0, 40) })}\n\n`);
+    }
     const act = () => {
       const [status, answer] = route(req.method, url, body, req.headers);
       if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });
-      say(status, answer);
+      if (url.pathname === '/api/drafts/streaming/init') setTimeout(say, mode.openAfter, status, answer);
+      else if (url.pathname === '/api/call/start') setTimeout(say, mode.startAfter, status, answer);
+      else say(status, answer);
     };
     return url.pathname === '/api/call/start' && mode.startTakes ? setTimeout(act, mode.startTakes) : act();
   });

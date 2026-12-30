@@ -51,10 +51,13 @@ enum class SpokenRefusal(val code: String) {
      * request for it got no answer, or the server failed. No clip: it could
      * not be asked for then either, so the device says it.
      */
-    NOT_REACHED("not_reached");
+    NOT_REACHED("not_reached"),
+
+    /** The same, when something was said before that: it waits on the phone (`UnopenedRecordings`). */
+    NOT_REACHED_KEPT("not_reached_kept");
 
     /** Whether the server has the sentence in the replies' voice. */
-    val hasClip: Boolean get() = this != NOT_REACHED
+    val hasClip: Boolean get() = this != NOT_REACHED && this != NOT_REACHED_KEPT
 
     /** A recording kept after the account's access ended (#438). */
     val isAccessEnded: Boolean
@@ -74,6 +77,7 @@ enum class SpokenRefusal(val code: String) {
             FREE_MONTH_ENDED -> "Your free month has ended, so Loore doesn't reply. Your recording is saved."
             NO_SUBSCRIPTION -> "Loore doesn't reply on an account without a subscription. Your recording is saved."
             NOT_REACHED -> "Recording didn't start. Loore can't be reached."
+            NOT_REACHED_KEPT -> "Loore can't be reached. What you said is kept."
         }
 
     /** `GET` path of the sentence's clip in the replies' voice. */

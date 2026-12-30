@@ -158,6 +158,23 @@ class LiveCallNetworkTest {
         assertEquals(CallStreamNews.Closed(refused = true), told.next())
     }
 
+    /** Signed out: the answer that is on its way is nobody's, and the next account's sign-in goes out with nothing. */
+    @Test
+    fun afterItIsClosedNothingComesAndNothingIsSent() {
+        val told = Told<Any>()
+        backend.server.enqueue(MockResponse().setResponseCode(401).setBody("{}").setHeadersDelay(400, TimeUnit.MILLISECONDS))
+        network.post(CallPath.START, JsonObject(emptyMap()), 5000) { told.tell(it) }
+        request()
+        network.close()
+        network.post(CallPath.END, JsonObject(emptyMap()), 5000) { told.tell(it) }
+        network.upload(CallUpload("c1", 5, byteArrayOf(1))) { told.tell(it) }
+        network.loadSound("/media/1.mp3") { told.tell(it) }
+        network.follow(3) { told.tell(it) }
+        assertNull(backend.server.takeRequest(700, TimeUnit.MILLISECONDS))
+        told.assertNothing()
+        assertTrue("it doesn't sign the next account out", events.isEmpty())
+    }
+
     @Test
     fun nothingComesOfAStreamThatWasCancelled() {
         val told = Told<CallStreamNews>()

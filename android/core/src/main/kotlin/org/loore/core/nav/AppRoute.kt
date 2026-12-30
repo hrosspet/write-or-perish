@@ -21,8 +21,6 @@ enum class AppTab(val title: String) {
 sealed interface AppRoute {
     data object Home : AppRoute
     data class Voice(val parentId: Int? = null, val resumeLLMId: Int? = null, val glean: Boolean = false) : AppRoute
-    /** A live call (`docs/LIVE-CALL.md`): [nodeId] is the thread it goes on in, null for a new one. */
-    data class Call(val nodeId: Int? = null) : AppRoute
     data class TextMode(val glean: Boolean = false) : AppRoute
     data object Log : AppRoute
     data class Thread(val id: Int, val awaitLLM: Int? = null) : AppRoute
@@ -63,7 +61,7 @@ sealed interface AppRoute {
     /** The tab a route belongs to when opened from outside a stack; null keeps the current tab. */
     val preferredTab: AppTab?
         get() = when (this) {
-            Home, is Voice, is Call, is TextMode, Welcome, Share -> AppTab.REFLECT
+            Home, is Voice, is TextMode, Welcome, Share -> AppTab.REFLECT
             Profile, Todo, is Artifacts, NewArtifact -> AppTab.ARTIFACTS
             Log -> AppTab.LOG
             Commons -> AppTab.COMMONS
@@ -100,7 +98,6 @@ sealed interface AppRoute {
         get() = when (this) {
             Home -> "Home"
             is Voice -> "Voice"
-            is Call -> "Call"
             is TextMode -> "Text"
             Log -> "Log"
             is Thread -> "Thread"
@@ -132,7 +129,6 @@ sealed interface AppRoute {
         get() = when (this) {
             Home -> "/"
             is Voice -> "/voice"
-            is Call -> nodeId?.let { "/call?node=$it" } ?: "/call"
             is TextMode -> "/textmode"
             Log -> "/log"
             is Thread -> "/node/$id"
@@ -205,7 +201,8 @@ sealed interface AppRoute {
                 first == "node" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Thread(it, int("awaitLlm")) } ?: Home
                 first == "errands" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Errand(it) } ?: Home
                 first == "voice" && parts.size == 1 -> Voice(int("parent"), int("resume"), query("glean") == "1")
-                first == "call" && parts.size == 1 -> Call(int("node"))
+                // The live conversation is on the Voice page (the web's `CallAddress`).
+                first == "call" && parts.size == 1 -> Voice(int("node"))
                 first == "textmode" && parts.size == 1 -> TextMode(query("glean") == "1")
                 (first == "log" || first == "feed") && parts.size == 1 -> Log
                 (first == "profile" || first == "dashboard") && parts.size == 1 -> Profile

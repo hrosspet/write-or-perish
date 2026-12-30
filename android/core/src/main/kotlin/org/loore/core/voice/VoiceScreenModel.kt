@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.LeftRecording
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.GleanSourceRow
@@ -45,12 +46,17 @@ interface VoiceScreenHost {
     /** Notification permission (Android 13 and later), asked once at the first record tap. */
     suspend fun requestNotificationPermission()
 
-    /** "Start a call" was pressed: the call's screen, which opens next, starts it. */
-    fun callPressed() = Unit
-
     /** The Voice screen shows (true) or went away (false): the mini-player hides meanwhile. */
     fun voiceScreenVisible(visible: Boolean)
+
+    /** What was said without a recording on the server and could not be sent yet, the oldest first. */
+    val waiting: StateFlow<List<UnopenedRecordings.Waiting>> get() = NOTHING_WAITS
+
+    /** One of them is discarded. */
+    fun discardWaiting(name: String) = Unit
 }
+
+private val NOTHING_WAITS: StateFlow<List<UnopenedRecordings.Waiting>> = MutableStateFlow(emptyList())
 
 /**
  * The Voice screen's logic (port of the non-drawing parts of `VoiceView.swift`,
@@ -166,6 +172,10 @@ class VoiceScreenModel(
     fun appear() {
         visible = true
         host.voiceScreenVisible(true)
+        // A live conversation that was left a moment ago: the server says only now that a part of it has no answer.
+        voice.onInterruptedLeft = {
+            if (visible && _screen.value.recoveryChecked && _screen.value.interrupted == null) scope.launch { checkInterrupted() }
+        }
         if (_screen.value.availabilityChecked && aiBlock() == null) applyRoute()
         openDueApprovalDialog()
         if (voice.approvalWaiting) scope.launch { voice.refreshApprovalsIfWaiting(openDialog = true) }
@@ -263,15 +273,6 @@ class VoiceScreenModel(
     }
 
     // MARK: Presses
-
-    /** "Start a call" is offered (`docs/LIVE-CALL.md`). */
-    val offersCall: Boolean get() = app.capabilities.liveCall
-
-    /** A live call in this thread, or a new one. The press starts it, once a call has been explained. */
-    fun startCall() {
-        host.callPressed()
-        app.open(AppRoute.Call(voice.lastReplyNodeId ?: voice.threadParentId ?: routeThreadId))
-    }
 
     /** Record. Blocked before any recording starts (a long recording stopped only at the end would be lost work, web #85). */
     fun startRecording() {
@@ -377,6 +378,12 @@ class VoiceScreenModel(
         }
         playPendingReply()
     }
+
+    /** What was said without a recording on the server and still waits on this phone. */
+    val waiting: StateFlow<List<UnopenedRecordings.Waiting>> get() = host.waiting
+
+    /** Its "Discard". */
+    fun discard(waiting: UnopenedRecordings.Waiting) = host.discardWaiting(waiting.name)
 
     /** "Start a new thread" where the thread is too long for another reply (#648): a fresh conversation, as the Voice tab opens one. */
     fun startNewThread() {

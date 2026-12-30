@@ -4,6 +4,12 @@ import Foundation
 /// each is explained. The tests compare them (`CallConformanceTests`).
 /// Milliseconds, unless said otherwise.
 enum CallRules {
+    // The start (`CallServer.start`). INTRODUCED HEURISTICS (the web's): so long an answer to
+    // it is waited for, from the press on; and so long after a request that got no answer it
+    // is asked for once more. On a full connection a packet can take 3 s, and a request
+    // several.
+    static let startWithin = 20000.0
+    static let startAgain = 1000.0
     // From the specification.
     static let pause = 600.0
     static let longPause = 2500.0
@@ -36,10 +42,24 @@ enum CallRules {
     static let hold = 700.0
     static let wrongStops = 3
     static let noEcho = 2000.0
+    /// Stop means "answer now". Pressed when less than this of an answer was heard, the
+    /// person did not mean that answer but was still waiting for it: it is said to its end,
+    /// and no other is made. From here on, or pressed once more after this long, it means
+    /// silence.
+    static let stopHeard = 1000.0
+    /// Stop waits this long for the last words.
     static let ending = 2000.0
+    /// A final turn that does not get through for this long: Stop is that of the
+    /// recording, which has its own ways without a network.
+    static let stopTrouble = 8000.0
+    /// Without the transcription for this long the recording goes on alone.
+    static let plainAfter = 20000.0
     static let wordless = 2
     static let sensitiveAgain = 60000.0
     static let unheardSound = 400.0
+    /// As much sound of a voice without a word since the last answer is not a cough:
+    /// live could not write it down, and the recording has it.
+    static let unwritten = 1500.0
     static let echoBegins = 100.0
     static let echoLasts = 400.0
     static let back = 4000.0
@@ -47,6 +67,10 @@ enum CallRules {
     /// Characters of the reply around the place its voice has reached.
     static let saidBefore = 90
     static let saidAfter = 60
+
+    /// On the screen when the start got no answer and the recording goes on alone.
+    /// (Peter, 30 December 2026: word for word.)
+    static let slowStartText = "The connection is slow. Loore answers after Stop."
 
     static let silentReplyText = "Loore's voice is missing for now. "
         + "You can read the answer here, and go on speaking."
@@ -61,40 +85,62 @@ enum CallEvent: Equatable {
     case silence(since: Double)
     /// A segment's words so far; lost: the transcription gave up on it.
     case words(segment: Int, text: String, final: Bool = false, lost: Bool = false)
-    /// The transcription's connection.
-    case offline
+    /// The transcription's connection. starting: the server has not answered the start yet;
+    /// offline without it once it has.
+    case offline(starting: Bool = false)
     case online
     /// The microphone was lost / is back; blocked: what the person can do.
     case microphone(ok: Bool, blocked: String? = nil)
     case mute
     case unmute
-    /// The server made the entry; text: its words from the recording.
-    case answered(key: String, entryId: Int, replyId: Int?, text: String? = nil)
+    /// The server made the entry; text: its words from the recording; then: after
+    /// this answer live is over.
+    case answered(key: String, entryId: Int?, replyId: Int?, text: String? = nil, then: CallThen? = nil)
     /// A try to send the turn failed; it is tried again.
     case trouble(key: String)
     /// The server has the entry; its words are still to come.
     case taken(key: String)
     /// There is no reply; entryId: what was said is in the thread.
-    case refused(key: String, message: String?, ends: Bool, entryId: Int? = nil)
-    // The reply's stream.
-    case text(replyId: Int, text: String)
+    case refused(key: String, message: String?, code: String? = nil, ends: Bool, entryId: Int? = nil)
+    // The reply's stream. atStop: Loore says that it prepares a change at Stop.
+    // untilStop: they asked it to only listen.
+    case text(replyId: Int, text: String, atStop: Bool = false)
     case part(replyId: Int, index: Int, url: String, seconds: Double?, text: String)
-    case listening(replyId: Int)
-    case done(replyId: Int, text: String? = nil, speech: Bool = true)
+    case listening(replyId: Int, untilStop: Bool = false)
+    case done(replyId: Int, text: String? = nil, speech: Bool = true, atStop: Bool = false)
     case failed(replyId: Int, error: String?)
     /// Its first sound left the player / that part was played to its end.
     case sounding(replyId: Int)
     case heard(replyId: Int, index: Int)
-    case end(reason: CallEndReason = .person, message: String? = nil)
-    /// The app closes.
+    /// The person presses Stop.
+    /// `atOnce`: another app has the sound (a phone call), so an answer that has just begun
+    /// would not be heard. Not on the web, where the page gives way to the recording then.
+    case stop(atOnce: Bool = false)
+    /// Live cannot go on: the recording does, when Loore has said what it is saying.
+    case plain(why: CallPlainReason, atOnce: Bool = false)
+    /// The screen, or the app, closes.
     case leave
     /// Time passed (about ten a second); dip: for how long the voice has been
     /// quiet though it doesn't count as ended yet.
     case tick(dip: Double = 0)
 }
 
+/// Why a call ended without an answer to Stop; close: its time was used up.
 enum CallEndReason: String {
-    case person, quiet, refused, leave
+    case stopped, quiet, refused, close, leave
+}
+
+/// Why the recording goes on without the call; finalize: Stop, and its words are
+/// needed; hidden: the web's, for a page in the background.
+enum CallPlainReason: String {
+    /// slow: the start got no answer.
+    case finalize, limit, lost, refused, slow, hidden
+    case untilStop = "until-stop"
+}
+
+/// What follows the answer that used up the live time.
+enum CallThen: String {
+    case record, close
 }
 
 /// What has to be done (engine.js, "Commands").
@@ -113,13 +159,23 @@ enum CallCommand: Equatable {
     case hold
     case louder
     case silence
-    /// Tell the server; heard in characters.
-    case stop(replyId: Int, heard: Int)
+    /// Tell the server; heard in characters; ended: not the person's voice stopped
+    /// it (Stop, the screen left, live gave way).
+    case stop(replyId: Int, heard: Int, ended: Bool = false)
+    /// Stop, as Loore began to speak: nothing more is heard, the microphone goes off, and
+    /// the answer goes on.
+    case deaf
     /// The entry is complete.
     case recording(entryId: Int, segments: [Int])
+    /// And answered: what is recorded now belongs to the next one, under `parentId`.
+    /// All since the last turn, or (clean) from now on.
+    case passed(entryId: Int?, parentId: Int?, clean: Bool)
     case lessSensitive
     case asSensitive
+    /// The call ends without an answer.
     case finish(CallFinish)
+    /// Or with one, or the recording goes on.
+    case over(CallOver)
 }
 
 struct CallTurn: Equatable {
@@ -131,19 +187,38 @@ struct CallTurn: Equatable {
     var segments: [Int]
     var missing: Bool
     var pausedAt: Double
+    /// At Stop: the usual reply, to all of it.
+    var final: Final?
+
+    struct Final: Equatable {
+        /// Loore said that it prepares a change now.
+        var promised: Bool
+        /// The turn that is still on its way, whose entry this one goes on with.
+        var after: String?
+    }
 }
 
 struct CallFinish: Equatable {
     var reason: CallEndReason
     var message: String?
+    var code: String?
+    /// What the thread doesn't have.
     var text: String?
     var parentId: Int?
-    var segments: [Int]
+    /// Words of it are only in the recording.
     var missing: Bool
-    /// The turn still on its way, under which the text belongs.
-    var after: String?
-    /// The text with that turn's words.
-    var unsaved: String?
+    /// Something may have been said that only the recording has.
+    var unheard: Bool
+}
+
+enum CallOver: Equatable {
+    /// The answer to Stop.
+    case answered(replyId: Int?, entryId: Int?)
+    /// Or why there is none.
+    case refused(message: String?, code: String?, entryId: Int?)
+    /// The recording goes on, under `parentId`.
+    case recording(why: CallPlainReason, parentId: Int?)
+    case leave
 }
 
 /// What the screen shows.
@@ -153,9 +228,12 @@ struct CallPicture: Equatable {
         case noMicrophone = "no-microphone"
     }
 
-    struct Over: Equatable {
-        var reason: CallEndReason
-        var message: String?
+    enum Over: Equatable {
+        case finished(CallEndReason, message: String?, code: String?)
+        case answered(replyId: Int?, entryId: Int?)
+        case refused(message: String?, code: String?, entryId: Int?)
+        case recording(CallPlainReason)
+        case leave
     }
 
     var state: State
@@ -167,4 +245,6 @@ struct CallPicture: Equatable {
     var over: Over?
     /// Where the thread opens: the newest node this call made.
     var node: Int?
+    /// Stop was pressed: the microphone is off, and this is the last answer.
+    var last = false
 }

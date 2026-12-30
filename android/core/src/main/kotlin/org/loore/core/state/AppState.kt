@@ -601,9 +601,7 @@ class AppState(
                 return
             }
         }
-        // A link to a call opens Voice, in the same thread, where live calls are off (the web's `CallPage`).
-        val shown = if (route is AppRoute.Call && !capabilities.liveCall) AppRoute.Voice(route.nodeId) else route
-        router.open(shown, environment, capabilities.showsCommons)
+        router.open(route, environment, capabilities.showsCommons)
     }
 
     /**
@@ -921,10 +919,6 @@ class AppState(
     @Volatile
     var recordingHooks: RecordingHooks? = null
 
-    /** A live call whose last words are on the screen only: it signs out later, by [handle]. */
-    @Volatile
-    var signOutWaits: (ApiEvent) -> Boolean = { false }
-
     /** What the writing forms have that Loore doesn't, on this phone (A.246): set by the app, absent in tests that need none. */
     @Volatile
     var unsentTexts: UnsentTexts? = null
@@ -939,7 +933,7 @@ class AppState(
                 // Signed out already, or while a sign-in is under way: what the
                 // answer says about a deleted account still applies (#777).
                 if (asked == signIns && _phase.value == Phase.SignedIn) {
-                    if (!signOutWaits(event)) signOutLocally(event.deleted)
+                    signOutLocally(event.deleted)
                 } else {
                     event.deleted?.let(::accountDeleted)
                 }

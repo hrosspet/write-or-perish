@@ -97,22 +97,37 @@ struct InlineQuoteBubble: View {
     var loaded = true
     let onOpen: (Int) -> Void
 
+    private static func preview(_ text: String) -> String {
+        text.jsLength > 250 ? text.jsPrefix(250) + "..." : text
+    }
+
     var body: some View {
         if !loaded {
             UnavailableChip(text: "Loading quote…")
         } else if let quote, quote.deleted {
             UnavailableChip(text: "[Quoted node deleted]")
         } else if let quote {
-            let text = quote.content ?? ""
-            let truncated = text.jsLength > 250 ? text.jsPrefix(250) + "..." : text
+            // Of an answer that was spoken over: what was said, and the rest apart from
+            // it, unless what was said fills the preview already.
+            let parts = quote.interrupted
+            let text = parts.flatMap { $0.said.isEmpty ? nil : $0.said } ?? quote.content ?? ""
             VStack(alignment: .leading, spacing: 0) {
                 Text("Quoted from @\(quote.username ?? "")")
                     .font(LooreFont.sansOblique(13.6, .regular))
                     .foregroundStyle(LooreColor.textMuted)
                     .padding(.bottom, 6)
-                MarkdownView(markdown: truncated, style: .quote)
-                    .readingTextTap { onOpen(quote.id) }
-                    .padding(.bottom, 8)
+                Group {
+                    if let parts, parts.said.jsLength <= 250 {
+                        InterruptedAnswerView(parts: parts.shortened(Self.preview), style: .quote) { part, style in
+                            MarkdownView(markdown: part, style: style)
+                                .readingTextTap { onOpen(quote.id) }
+                        }
+                    } else {
+                        MarkdownView(markdown: Self.preview(text), style: .quote)
+                            .readingTextTap { onOpen(quote.id) }
+                    }
+                }
+                .padding(.bottom, 8)
                 NodeFooterView(username: quote.username ?? "", createdAt: quote.createdAt, childCount: 0)
                     .padding(.top, -12)
             }

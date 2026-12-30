@@ -15,6 +15,11 @@ import os
 /// pause needs no new initialization segment. If the writer died (media
 /// services reset), `resume()` starts a new one: its first chunk carries `ftyp`
 /// and the server opens a subsession (#124).
+///
+/// A live conversation runs along with the recording (`startAlong`,
+/// docs/LIVE-CALL.md): both take the same microphone's sound. While it goes on
+/// the chunks are only stored; whatever happens to it, the recording has what was
+/// said since the last answer, and goes on as any other (`goOn`).
 @MainActor
 final class VoiceRecorder: VoiceRecording {
     var onSourceEnded: (() -> Void)?
@@ -68,6 +73,26 @@ final class VoiceRecorder: VoiceRecording {
         owners[sessionId] != nil || finishing.contains(sessionId)
     }
 
+    /// What a live conversation makes of this recording; nil: an ordinary one.
+    private enum Live {
+        /// It goes on: the sound is only stored.
+        case live
+        /// Stop was pressed: the server ends the session with its answer.
+        case stopping
+        /// The recording goes on without it, or was given Stop.
+        case alone
+    }
+    private var live: Live?
+    /// The last piece is on its way out of the writer (`endSound`).
+    private var finishing: Task<Void, Never>?
+    /// Who waits until the chunks before a number are queued.
+    private var waiting: [(before: Int, told: CallLater<Bool>)] = []
+    /// One past the highest chunk that was queued.
+    private var queued = 0
+    /// The last pieces of a recording whose live conversation is over (`over`).
+    private var lastSent: Task<Void, Never>?
+    var onDiscard: ((String) -> Void)?
+
     /// INTRODUCED HEURISTIC (#753 review): the least audio a recording left
     /// mid-way keeps when it has no earlier piece (none cut yet, not a
     /// continued session). Below it the leave is taken as a Record tapped by
@@ -99,6 +124,12 @@ final class VoiceRecorder: VoiceRecording {
                   elapsedOffset: elapsedOffset, holdChunks: true)
     }
 
+    func startAlong(sessionId: String, uploadURL: URL, source: PCMSource) throws {
+        try begin(sessionId: sessionId, uploadURL: uploadURL, firstChunkIndex: 0, elapsedOffset: 0,
+                  holdChunks: false, source: source)
+        live = .live
+    }
+
     func releaseHeldChunks(firstChunkIndex: Int) {
         guard holdingChunks, let sessionId, let uploadURL else { return }
         holdingChunks = false
@@ -111,9 +142,10 @@ final class VoiceRecorder: VoiceRecording {
     }
 
     private func begin(sessionId: String, uploadURL: URL, firstChunkIndex: Int, elapsedOffset: Double,
-                       holdChunks: Bool) throws {
+                       holdChunks: Bool, source given: PCMSource? = nil) throws {
         cancel()
         inbox = ChunkInbox()
+        queued = 0
         self.sessionId = sessionId
         let token = UUID()
         ownerToken = token
@@ -155,7 +187,7 @@ final class VoiceRecorder: VoiceRecording {
         recordingLog.note("recorder start: session \(sessionId.prefix(8)), first chunk \(firstChunkIndex)"
                           + (holdChunks ? " (held until the claim answers)" : ""))
         writer = try makeWriter(firstIndex: firstChunkIndex)
-        let source = makeSource()
+        let source = given ?? makeSource()
         let converter = PCMConverter()
         let gate = gate
         source.onBuffer = { [weak self] buffer in
@@ -212,16 +244,24 @@ final class VoiceRecorder: VoiceRecording {
 
     private func drainInbox() {
         guard let sessionId, !holdingChunks else { return }
-        drain(inbox, sessionId: sessionId, indexShift: indexShift)
+        queued = max(queued, drain(inbox, sessionId: sessionId, indexShift: indexShift, storeOnly: isOnlyStored))
+        let known = waiting.filter { $0.before <= queued }
+        waiting.removeAll { $0.before <= queued }
+        known.forEach { $0.told.set(true) }
     }
 
-    private func drain(_ inbox: ChunkInbox, sessionId: String, indexShift: Int) {
+    /// One past the highest chunk that was queued now (0: none).
+    @discardableResult
+    private func drain(_ inbox: ChunkInbox, sessionId: String, indexShift: Int, storeOnly: Bool) -> Int {
+        var next = 0
         for var chunk in inbox.popAll() {
             chunk.index += indexShift
             recordingLog.note("chunk \(chunk.index): \(String(format: "%.1f", chunk.duration)) s, \(chunk.data.count / 1024) KB")
             chunkObserver?(chunk)
-            uploader.enqueue(sessionId: sessionId, chunk: chunk)
+            uploader.enqueue(sessionId: sessionId, chunk: chunk, storeOnly: storeOnly)
+            next = max(next, chunk.index + 1)
         }
+        return next
     }
 
     func pause() {
@@ -257,12 +297,100 @@ final class VoiceRecorder: VoiceRecording {
         }
     }
 
+    // MARK: Along with a live conversation
+
+    /// The recording as the live conversation knows it.
+    var along: CallAlong? { live == nil ? nil : sessionId.map { RecorderAlong(self, sessionId: $0) } }
+    fileprivate func isAlong(_ sessionId: String) -> Bool { live != nil && self.sessionId == sessionId }
+    /// A live conversation runs along, or ran.
+    var ranAlong: Bool { live != nil }
+    /// Stop was pressed, and the conversation hasn't said yet how it goes on.
+    var isStoppedAlong: Bool { live == .stopping }
+    /// Its words come from the conversation.
+    private var isOnlyStored: Bool { live == .live || live == .stopping }
+
+    /// The recording is cut here: the number of the chunk that begins now.
+    fileprivate func cut() -> Int { (writer?.cut() ?? 0) + indexShift }
+
+    /// Stop: nothing more is recorded. True when the last piece is queued.
+    fileprivate func endSound() -> CallLater<Bool> {
+        live = .stopping
+        gate.set(open: false)
+        source?.stop()
+        source = nil
+        let done = CallLater<Bool>()
+        guard let writer else { done.set(true); return done }
+        let finishing = Task { await writer.finish() }
+        self.finishing = finishing
+        Task { [weak self] in
+            await finishing.value
+            self?.drainInbox()
+            done.set(true)
+        }
+        return done
+    }
+
+    /// Everything recorded until now is on the server, or was given up for now.
+    fileprivate func saved() -> CallLater<Bool> {
+        let done = CallLater<Bool>()
+        guard let sessionId else { done.set(false); return done }
+        let before = cut()
+        let isQueued = CallLater<Bool>()
+        isQueued.then { [uploader] _ in Task { done.set(await uploader.sent(sessionId: sessionId)) } }
+        if before <= queued { isQueued.set(true) } else { waiting.append((before, isQueued)) }
+        return done
+    }
+
+    /// Muted: nothing is recorded, the microphone stays.
+    func mute(_ on: Bool) {
+        guard source != nil else { return }
+        gate.set(open: !on)
+        if on { writer?.flush() }
+    }
+
+    /// The sound is gone for a moment (a phone call): what there is goes out.
+    func flush() { writer?.flush() }
+
+    /// The live conversation ended, the recording goes on as any other does.
+    func goOn() {
+        if live != nil { live = .alone }
+    }
+
+    /// The live conversation ended in the thread. Nothing is finalized; what is
+    /// queued is still sent (the server drops what it doesn't need), and stays on the
+    /// phone until then.
+    func over() {
+        guard let left = detach() else { return cancel() }
+        recordingLog.note("recorder: the live conversation is over")
+        lastSent = Task { @MainActor in
+            await queueRest(left)
+            let outcome = await uploader.settle(sessionId: left.sessionId)
+            guard Self.owners[left.sessionId] == left.token else { return }
+            Self.owners[left.sessionId] = nil
+            // Ended by Stop's answer before its last piece came: the words are in the thread.
+            if outcome.fatalMessage != nil || outcome.isEnded {
+                uploader.forget(sessionId: left.sessionId)
+            } else if uploader.waits(left.sessionId) {
+                uploader.letGo(sessionId: left.sessionId)
+            } else {
+                uploader.finish(sessionId: left.sessionId)
+            }
+        }
+    }
+
+    /// Returns when what `over` still had to send is sent, or can't be now: until
+    /// then the recording is in this phone's hand (`hasInHand`).
+    func overIsSent() async { await lastSent?.value }
+
     /// Another recording may begin on this recorder while this one is still being sent.
     func stop() async -> ChunkUploader.Outcome {
         gate.set(open: false)
         source?.stop()
         source = nil
         let inbox = inbox, sessionId = sessionId, indexShift = indexShift, token = ownerToken, held = holdingChunks
+        let writer = writer, finishing = finishing, storeOnly = isOnlyStored
+        self.finishing = nil
+        await finishing?.value
         if let writer { await writer.finish() }
         if held {
             // Stopped before the claim answered (the turn does not allow it):
@@ -274,12 +402,17 @@ final class VoiceRecorder: VoiceRecording {
         guard let sessionId else {
             return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil, gone: true)
         }
-        drain(inbox, sessionId: sessionId, indexShift: indexShift)
+        if ownerToken == token {
+            drainInbox()
+        } else {
+            drain(inbox, sessionId: sessionId, indexShift: indexShift, storeOnly: storeOnly)
+        }
         let outcome = await uploader.settle(sessionId: sessionId)
         recordingLog.note("recorder stop: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
         guard ownerToken == token else { return outcome }
-        writer = nil
+        self.writer = nil
         currentWriterUnsafe = nil
+        live = nil
         releaseOwnership()
         return outcome
     }
@@ -291,6 +424,9 @@ final class VoiceRecorder: VoiceRecording {
         source = nil
         writer = nil
         currentWriterUnsafe = nil
+        live = nil
+        finishing = nil
+        waiting = []
         if holdingChunks {
             // Never sent: a continue whose claim failed or was abandoned (#388).
             _ = inbox.popAll()
@@ -320,41 +456,23 @@ final class VoiceRecorder: VoiceRecording {
     @discardableResult
     func leave(release: @escaping @MainActor (String) async -> Void,
                discard: @escaping @MainActor (String) async -> Void) -> Task<RecordingLeft, Never> {
-        guard source != nil, !holdingChunks, let sessionId, let token = ownerToken else {
+        guard source != nil || live == .stopping, !holdingChunks, let rest = detach() else {
             cancel()
             return Task { .nothing }
         }
         recordingLog.note("recorder leave: the unfinished segment is queued")
-        gate.set(open: false)
-        source?.stop()
-        source = nil
-        let writer = writer
-        let inbox = inbox
-        let shift = indexShift
+        let (sessionId, token) = (rest.sessionId, rest.token)
         let uploader = uploader
         let recordingLog = recordingLog
+        let recorded = rest.recorded
         // Worth keeping: an earlier piece (cut already, or a continued session,
         // which numbers after its stored chunks), or enough audio not cut yet.
-        let recorded = secondsBeforeWriter + (writer?.secondsWritten ?? 0)
-        let keep = (writer?.nextChunkIndex ?? 0) > 0 || recorded >= Self.shortestKeptRecording
+        let keep = (rest.writer?.nextChunkIndex ?? 0) > 0 || recorded >= Self.shortestKeptRecording
             || uploader.isOver(sessionId)
-        // Detached: a chunk the writer hands over from now on lands in its own
-        // inbox, never in the next recording's. The session stays this leave's
-        // (its token) until the task below ends.
-        self.writer = nil
-        currentWriterUnsafe = nil
-        self.inbox = ChunkInbox()
-        self.sessionId = nil
-        ownerToken = nil
         return Task { @MainActor in
             let left: RecordingLeft
             if keep {
-                if let writer { await writer.finish() }
-                for var chunk in inbox.popAll() {
-                    chunk.index += shift
-                    recordingLog.note("chunk \(chunk.index): \(String(format: "%.1f", chunk.duration)) s, \(chunk.data.count / 1024) KB (left)")
-                    uploader.enqueue(sessionId: sessionId, chunk: chunk)
-                }
+                await queueRest(rest)
                 let outcome = await uploader.settle(sessionId: sessionId)
                 recordingLog.note("recorder left: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
                 if outcome.over != nil {
@@ -394,6 +512,50 @@ final class VoiceRecorder: VoiceRecording {
         }
     }
 
+    /// What is left of a recording that this recorder has let go of.
+    private struct Rest {
+        var sessionId: String
+        var token: UUID
+        var writer: FMP4SegmentWriter?
+        var finishing: Task<Void, Never>?
+        var inbox: ChunkInbox
+        var shift: Int
+        var recorded: Double
+        var storeOnly: Bool
+    }
+
+    /// Capture stops, and the recorder is free for a new recording. A chunk the
+    /// writer hands over from now on lands in its own inbox, never in the next
+    /// recording's. The session stays the rest's (its token) until it is done with.
+    private func detach() -> Rest? {
+        guard let sessionId, let token = ownerToken else { return nil }
+        gate.set(open: false)
+        source?.stop()
+        source = nil
+        let rest = Rest(sessionId: sessionId, token: token, writer: writer, finishing: finishing, inbox: inbox,
+                        shift: indexShift, recorded: secondsBeforeWriter + (writer?.secondsWritten ?? 0),
+                        storeOnly: isOnlyStored)
+        writer = nil
+        currentWriterUnsafe = nil
+        inbox = ChunkInbox()
+        live = nil
+        finishing = nil
+        waiting = []
+        self.sessionId = nil
+        ownerToken = nil
+        return rest
+    }
+
+    private func queueRest(_ rest: Rest) async {
+        await rest.finishing?.value
+        if let writer = rest.writer { await writer.finish() }
+        for var chunk in rest.inbox.popAll() {
+            chunk.index += rest.shift
+            recordingLog.note("chunk \(chunk.index): \(String(format: "%.1f", chunk.duration)) s, \(chunk.data.count / 1024) KB (left)")
+            uploader.enqueue(sessionId: rest.sessionId, chunk: chunk, storeOnly: rest.storeOnly)
+        }
+    }
+
     func forget(sessionId: String) {
         uploader.finish(sessionId: sessionId)
         if self.sessionId == sessionId { self.sessionId = nil }
@@ -409,6 +571,33 @@ final class VoiceRecorder: VoiceRecording {
 
     private var nextIndex: Int { writer?.nextChunkIndex ?? 0 }
     private var writerFailed: Bool { writer?.hasFailed ?? true }
+}
+
+/// The recording a live conversation runs along with, one per conversation: one that
+/// was left asks nothing of the next.
+@MainActor
+private final class RecorderAlong: CallAlong {
+    let sessionId: String
+    private weak var recorder: VoiceRecorder?
+    private var last = 0
+
+    init(_ recorder: VoiceRecorder, sessionId: String) {
+        self.recorder = recorder
+        self.sessionId = sessionId
+    }
+
+    private var mine: VoiceRecorder? {
+        recorder?.isAlong(sessionId) == true ? recorder : nil
+    }
+
+    func next() -> CallLater<Int> {
+        if let mine { last = mine.cut() }
+        return CallLater(last)
+    }
+
+    func stop() -> CallLater<Bool> { mine?.endSound() ?? CallLater(true) }
+    func saved() -> CallLater<Bool> { mine?.saved() ?? CallLater(false) }
+    func discard() { recorder?.onDiscard?(sessionId) }
 }
 
 /// Open/closed flag read on the capture thread.

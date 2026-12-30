@@ -39,6 +39,8 @@ struct LLMStatus: Decodable, Sendable {
     var ttsStreaming: Bool
     /// Present when status is completed or cancelled.
     var content: String?
+    /// The person spoke over the answer: beside `content`.
+    var interrupted: InterruptedAnswer?
     var toolCallsMeta: [ToolCallMeta]?
     /// "batch" while a batch read waits at the provider.
     var stage: String?
@@ -64,7 +66,7 @@ struct LLMStatus: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case status, progress, error, content, stage, warnings, node
+        case status, progress, error, content, interrupted, stage, warnings, node
         case nodeId = "node_id"
         case errorCode = "error_code"
         case threadLength = "thread_length"
@@ -92,6 +94,7 @@ struct LLMStatus: Decodable, Sendable {
         ttsTaskStatus = c.tolerant(.ttsTaskStatus)
         ttsStreaming = c.tolerant(.ttsStreaming, default: false)
         content = c.tolerant(.content)
+        interrupted = c.tolerant(.interrupted)
         toolCallsMeta = c.tolerant(.toolCallsMeta)
         stage = c.tolerant(.stage)
         batchSubmittedAt = c.tolerant(.batchSubmittedAt)

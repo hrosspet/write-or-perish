@@ -236,6 +236,55 @@ final class RecordingLeaveTests: XCTestCase {
         XCTAssertTrue(stored.allSatisfy { hasFtyp($0.body) })
     }
 
+    // Stop, Voice left and opened again, Record, all while the stopped recording's
+    // last piece is still being sent: its end touches nothing of the new one, which
+    // had no sound from then on.
+    func testARecordingBegunWhileTheStoppedOneIsStillSentKeepsItsSound() async throws {
+        gate.open = false
+        let recorder = try recorder(seconds: 10)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("2.5 s recorded") { recorder.elapsed >= 2.5 }
+        let stopping = Task { await recorder.stop() }
+        await wait("the last piece is on its way") { uploader.outcome("a").produced == 1 }
+        XCTAssertFalse(recorder.isRecording, "the microphone closes at Stop, not after the uploads")
+        XCTAssertTrue(stored.isEmpty)
+
+        try recorder.start(sessionId: "b", uploadURL: url("b"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("b records") { recorder.elapsed >= 1 }
+        gate.open = true
+        let first = await stopping.value
+        XCTAssertEqual(first.stored, 1)
+        XCTAssertEqual(first.failed, [])
+
+        XCTAssertTrue(recorder.isRecording)
+        await wait("b goes on") { recorder.elapsed >= 2.5 }
+        let second = await leave(recorder).value
+        XCTAssertEqual(second, .stored(sessionId: "b"), "b is still this recorder's: its last piece is kept")
+        XCTAssertEqual(stored.filter { $0.session == "a" }.map(\.index), [0])
+        let b = stored.filter { $0.session == "b" }
+        XCTAssertEqual(b.map(\.index), [0])
+        XCTAssertGreaterThan(b.first?.body.count ?? 0, 12_000, "2.5 s of sound")
+    }
+
+    // The same at once, before the stopped recording's last piece has left the encoder.
+    func testARecordingBegunRightAfterStopLeavesTheStoppedOneItsLastPiece() async throws {
+        let recorder = try recorder(seconds: 10)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("2.5 s recorded") { recorder.elapsed >= 2.5 }
+        let stopping = Task { await recorder.stop() }
+        while recorder.isRecording { await Task.yield() }
+
+        try recorder.start(sessionId: "b", uploadURL: url("b"), firstChunkIndex: 0, elapsedOffset: 0)
+        let first = await stopping.value
+        XCTAssertEqual(first.produced, 1)
+        XCTAssertEqual(first.stored, 1)
+        await wait("b records") { recorder.elapsed >= 1 }
+        let second = await recorder.stop()
+        XCTAssertEqual(second.stored, 1)
+        XCTAssertEqual(stored.map(\.session), ["a", "b"])
+        XCTAssertEqual(stored.map(\.index), [0, 0])
+    }
+
     // #753 review, must-fix: the left recording's uploads are slow, and the
     // person continues the same session on this phone before they land (as
     // Voice's Continue recording does: held, then the claim answers). The late
@@ -300,11 +349,560 @@ final class RecordingLeaveTests: XCTestCase {
     }
 }
 
+/// The recording that a live conversation runs along with (docs/LIVE-CALL.md): cut
+/// where an answered part ends, only stored while it is live, and whole whatever
+/// happens to the conversation.
+@MainActor
+final class RecordingAlongTests: XCTestCase {
+    private var root: URL!
+    private var uploader: ChunkUploader!
+    private let gate = Gate()
+    private var stored: [StoredChunk] = []
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("along-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        uploader = makeUploader(root: root, gate: gate) { [unowned self] in self.stored.append($0) }
+    }
+
+    override func tearDown() async throws {
+        gate.open = true
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func wait(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() && Date() < deadline { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting: \(what)")
+    }
+
+    private func recorder() -> VoiceRecorder {
+        VoiceRecorder(uploader: uploader, debugFile: nil,
+                      recordingLog: RecordingLog(directory: root.appendingPathComponent("logs")))
+    }
+
+    private func start(_ recorder: VoiceRecorder, _ session: String) throws -> CallAlong {
+        try recorder.startAlong(sessionId: session, uploadURL: URL(string: "http://test/\(session)/audio-chunk")!,
+                                source: AudioFileSource(url: toneFile(in: root, seconds: 20)))
+        return try XCTUnwrap(recorder.along)
+    }
+
+    private func known<Value>(_ later: CallLater<Value>) async -> Value? {
+        var value: Value?
+        later.then { value = $0 }
+        await wait("an answer") { value != nil }
+        return value
+    }
+
+    private func isOnlyStored(_ chunk: StoredChunk) -> Bool {
+        chunk.body.range(of: Data("name=\"store_only\"\r\n\r\n1".utf8)) != nil
+    }
+
+    private func isQueued(_ session: String) -> Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("uploads/\(session)").path)
+    }
+
+    /// The file in an upload's multipart body.
+    private func sound(_ chunk: StoredChunk) throws -> Data {
+        let head = try XCTUnwrap(chunk.body.range(of: Data("Content-Type: audio/mp4\r\n\r\n".utf8)))
+        let end = try XCTUnwrap(chunk.body.range(of: Data("\r\n--".utf8), options: [], in: head.upperBound..<chunk.body.endIndex))
+        return chunk.body.subdata(in: head.upperBound..<end.lowerBound)
+    }
+
+    /// The last piece comes after Stop's answer, and the server refuses it: the words are in
+    /// the thread, and nothing waits on the phone.
+    func testAPieceAfterStopsAnswerIsNotKept() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        await wait("a second") { recorder.elapsed >= 1 }
+        uploader.transport = { request, _ in
+            let body = Data(#"{"error":"Session is not active","code":"session_not_active"}"#.utf8)
+            return (body, HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+        }
+        _ = await known(along.stop())
+        XCTAssertTrue(isQueued("s1"))
+        recorder.over()
+        await wait("let go") { !isQueued("s1") }
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: nil))
+    }
+
+    /// The server took long to open the recording: the sound since the press comes at once.
+    func testWhatWasSaidBeforeTheRecordingWasOpenIsInIt() async throws {
+        let outlet = CallOutlet()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        for _ in 0..<400 { // 40 s
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            buffer.frameLength = 4800
+            let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+            for i in 0..<4800 { samples[i] = Float(sin(2 * Double.pi * 440 * Double(i) / 48_000) * 0.3) }
+            outlet.give(buffer)
+        }
+        let recorder = recorder()
+        let microphone = CallMicrophone(outlet: outlet, hold: {}, goOn: {}, end: {})
+        try recorder.startAlong(sessionId: "s1", uploadURL: URL(string: "http://test/s1/audio-chunk")!, source: microphone)
+        XCTAssertEqual(recorder.elapsed, 40, accuracy: 0.2, "the clock counts from the press")
+        let outcome = await recorder.stop()
+        XCTAssertEqual(stored.map(\.index), [0, 1, 2])
+        XCTAssertEqual(outcome.totalForFinalize, 3)
+        // Every second of it: the pieces one after the other are a file.
+        let file = root.appendingPathComponent("all.mp4")
+        try stored.map(sound).reduce(Data(), +).write(to: file)
+        let seconds = try await AVURLAsset(url: file).load(.duration).seconds
+        XCTAssertEqual(seconds, 40, accuracy: 0.3)
+    }
+
+    func testWhatIsAnsweredIsCutOffAndTheRestIsReadableWithoutIt() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        XCTAssertTrue(recorder.ranAlong)
+        await wait("1.2 s") { recorder.elapsed >= 1.2 }
+        let cut = await known(along.next())
+        XCTAssertEqual(cut, 1, "the second chunk begins here")
+        await wait("2.4 s") { recorder.elapsed >= 2.4 }
+        let isSaved = await known(along.saved())
+        XCTAssertEqual(isSaved, true)
+        XCTAssertEqual(stored.map(\.index), [0, 1])
+        XCTAssertTrue(stored.allSatisfy(isOnlyStored), "no transcription is paid for while it is live")
+
+        // The conversation breaks: from here on it is a recording as any other.
+        recorder.goOn()
+        await wait("3.4 s") { recorder.elapsed >= 3.4 }
+        let outcome = await recorder.stop()
+        XCTAssertEqual(stored.map(\.index), [0, 1, 2])
+        XCTAssertFalse(isOnlyStored(stored[2]))
+        XCTAssertEqual(outcome.totalForFinalize, 3)
+        XCTAssertFalse(recorder.ranAlong)
+
+        // The server keeps the header of chunk 0 when it lets go of its sound.
+        let first = try sound(stored[0])
+        let moof = try XCTUnwrap(first.range(of: Data("moof".utf8))).lowerBound - 4
+        let file = root.appendingPathComponent("rest.mp4")
+        try (first.prefix(upTo: moof) + sound(stored[1]) + sound(stored[2])).write(to: file)
+        let rest = try AVAudioFile(forReading: file)
+        XCTAssertEqual(Double(rest.length) / rest.processingFormat.sampleRate, 2.2, accuracy: 0.5)
+    }
+
+    // Stop, Voice left and opened again, Record, while the recording before is still being
+    // sent (#1081): its end leaves the new one its sound and its conversation, and its last
+    // piece is written down, although the new one's are only stored.
+    func testTheEndOfTheLastRecordingLeavesTheNextOneItsConversation() async throws {
+        for isAtOnce in [true, false] {
+            stored = []
+            gate.open = false
+            let recorder = recorder()
+            _ = try start(recorder, "a")
+            await wait("1.2 s") { recorder.elapsed >= 1.2 }
+            recorder.goOn()
+            let stopping = Task { await recorder.stop() }
+            while recorder.isRecording { await Task.yield() }
+            XCTAssertTrue(stored.isEmpty, "the microphone closes at Stop, not after the uploads")
+            if !isAtOnce { await wait("its last piece is on its way") { uploader.outcome("a").produced == 1 } }
+
+            let along = try start(recorder, "b")
+            await wait("b records") { recorder.elapsed >= 0.5 }
+            gate.open = true
+            let first = await stopping.value
+            XCTAssertEqual(first.stored, 1)
+            XCTAssertTrue(recorder.isRecording)
+            XCTAssertTrue(recorder.ranAlong, "the conversation goes on")
+            await wait("b goes on") { recorder.elapsed >= 1.5 }
+            let isSaved = await known(along.saved())
+            XCTAssertEqual(isSaved, true)
+            XCTAssertEqual(stored.map(\.session), ["a", "b"])
+            XCTAssertEqual(stored.map(\.index), [0, 0])
+            XCTAssertEqual(stored.map(isOnlyStored), [false, true])
+            recorder.cancel()
+            uploader.forget(sessionId: "a")
+            uploader.forget(sessionId: "b")
+        }
+    }
+
+    func testMutedNothingIsRecorded() async throws {
+        let recorder = recorder()
+        _ = try start(recorder, "s1")
+        await wait("0.5 s") { recorder.elapsed >= 0.5 }
+        recorder.mute(true)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let before = recorder.elapsed
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(recorder.elapsed, before, accuracy: 0.05)
+        recorder.mute(false)
+        await wait("it goes on") { recorder.elapsed >= before + 0.3 }
+        recorder.cancel()
+    }
+
+    /// Stop is answered in the conversation: nothing is finalized, but the server gets
+    /// all of it, also when the network is slow and the next recording is on already.
+    func testStopIsAnsweredInTheConversation() async throws {
+        gate.open = false
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        await wait("1 s") { recorder.elapsed >= 1 }
+        let isEnded = await known(along.stop())
+        XCTAssertEqual(isEnded, true)
+        XCTAssertTrue(recorder.isStoppedAlong)
+        recorder.over()
+        XCTAssertFalse(recorder.isRecording)
+
+        let next = try start(recorder, "s2")
+        await wait("0.5 s") { recorder.elapsed >= 0.5 }
+        XCTAssertTrue(isQueued("s1"), "on the phone until the server has it")
+        // The old conversation asks nothing of the new recording.
+        let old = await known(along.next())
+        XCTAssertEqual(old, 0)
+        let isSaved = await known(along.saved())
+        XCTAssertEqual(isSaved, false)
+        let cut = await known(next.next())
+        XCTAssertEqual(cut, 1, "its first cut")
+
+        gate.open = true
+        await wait("sent") { !isQueued("s1") }
+        XCTAssertEqual(stored.filter { $0.session == "s1" }.map(\.index), [0])
+        recorder.cancel()
+    }
+}
+
+/// Voice was left before the server had opened the recording: what was said waits on the
+/// phone, and is offered as unfinished when a session could be opened for it.
+@MainActor
+final class UnopenedRecordingsTests: XCTestCase {
+    private final class Server: UnopenedBackend {
+        var refusals: [Error] = [] // of the next starts, one after the other
+        var parents: [Int?] = []
+        var released: [String] = []
+        var discarded: [String] = []
+        /// What happens while the server opens it.
+        var meanwhile: (() -> Void)?
+        func startSession(parentId: Int?, aiUsage: String) async throws -> StreamingInitResponse {
+            parents.append(parentId)
+            await Task.yield()
+            meanwhile?()
+            if !refusals.isEmpty { throw refusals.removeFirst() }
+            return StreamingInitResponse(sessionId: "s\(parents.count)", draftId: 1, sseURL: nil)
+        }
+        func uploadURL(sessionId: String) -> URL { URL(string: "http://test/\(sessionId)/audio-chunk")! }
+        func discard(sessionId: String) async { discarded.append(sessionId) }
+    }
+
+    private var root: URL!
+    private var uploader: ChunkUploader!
+    private let gate = Gate()
+    private let server = Server()
+    private var stored: [StoredChunk] = []
+    private var waits: [Double] = []
+    private var offered = 0
+    private var refused: [String] = []
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("unopened-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        uploader = queue()
+        uploader.resumePending(account: 1)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func queue() -> ChunkUploader {
+        let uploader = makeUploader(root: root, gate: gate) { [unowned self] in self.stored.append($0) }
+        uploader.release = { [unowned self] in self.server.released.append($0); return true }
+        return uploader
+    }
+
+    private func store(_ uploader: ChunkUploader? = nil) -> UnopenedRecordings {
+        let store = UnopenedRecordings(uploader: uploader ?? self.uploader, backend: server,
+                                       sleep: { [unowned self] in self.waits.append($0) })
+        store.onOffered = { [unowned self] in self.offered += 1 }
+        store.onRefused = { [unowned self] in self.refused.append($0) }
+        return store
+    }
+
+    private func sound(_ seconds: Double) throws -> [AVAudioPCMBuffer] {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        return try (0..<Int(seconds * 10)).map { _ in
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            buffer.frameLength = 4800
+            let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+            for i in 0..<4800 { samples[i] = Float(sin(2 * Double.pi * 440 * Double(i) / 48_000) * 0.3) }
+            return buffer
+        }
+    }
+
+    @discardableResult
+    private func keep(_ store: UnopenedRecordings, _ sound: [AVAudioPCMBuffer], parentId: Int? = nil,
+                      at: Date = Date()) -> Bool {
+        store.keep(sound, of: RecordPress(parentId: parentId, aiUsage: "chat", account: store.account, at: at))
+    }
+
+    private var waiting: Int { (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("uploads").path))?.count ?? 0 }
+
+    private func wait(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() && Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting: \(what)")
+    }
+
+    func testItIsSentAndOfferedAsSoonAsTheServerOpensOne() async throws {
+        let offline = APIError.transport(code: NSURLErrorNotConnectedToInternet, description: "")
+        server.refusals = [offline, APIError.server(status: 502, body: nil)]
+        let store = store()
+        keep(store, try sound(20), parentId: 7)
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(server.parents, [7, 7, 7])
+        XCTAssertEqual(waits, [2, 6])
+        XCTAssertEqual(stored.map(\.session), ["s3", "s3"])
+        XCTAssertEqual(stored.map(\.index), [0, 1])
+        XCTAssertEqual(server.released, ["s3"], "offered at once, never finalized")
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// No network until the app is closed: the next start of the app sends it.
+    func testItOutlivesTheApp() async throws {
+        server.refusals = (0..<5).map { _ in APIError.transport(code: NSURLErrorTimedOut, description: "") }
+        let store = store()
+        keep(store, try sound(4), parentId: 7)
+        await wait("all tries") { waits == UnopenedRecordings.retry && store.sending == nil }
+        XCTAssertEqual(stored.count, 0)
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: 1), "Log out says that something isn't sent")
+
+        let next = queue()
+        // Somebody else signs in first.
+        await next.resumePending(account: 2).value
+        let again = self.store(next)
+        again.send()
+        XCTAssertNil(again.sending)
+        await next.resumePending(account: 1).value
+        XCTAssertEqual(stored.count, 0, "nothing is sent before a session is opened for it")
+        again.send()
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(stored.map(\.index), [0])
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// The usage limit, a change that waits, too many open recordings: that passes. What was
+    /// said stays, is seen, and is tried again.
+    func testARefusalKeepsIt() async throws {
+        let why = SpendCap.toastMessage(.record)
+        server.refusals = [APIError.spendCap(message: ""), APIError.spendCap(message: "")]
+        let store = store()
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(store.waiting, [], "not before a try has failed")
+        await wait("refused") { store.sending == nil && server.parents.count == 1 }
+        XCTAssertEqual(waits, [], "not again in this round")
+        XCTAssertEqual(refused, [why])
+        XCTAssertEqual(waiting, 1)
+        let kept = try XCTUnwrap(store.waiting.first)
+        XCTAssertEqual(kept.why, why)
+        XCTAssertEqual(kept.seconds ?? 0, 4, accuracy: 0.1)
+        XCTAssertEqual(kept.pressedAt, Date(timeIntervalSince1970: 0))
+        XCTAssertTrue(kept.line.hasSuffix(" · 00:04"), kept.line)
+
+        // Voice is opened: refused once more, and said once.
+        store.send()
+        await wait("refused again") { store.sending == nil && server.parents.count == 2 }
+        XCTAssertEqual(refused, [why])
+        XCTAssertEqual(store.waiting.count, 1)
+
+        // The next start of the app, by somebody else first.
+        let next = makeUploader(root: root, gate: gate) { [unowned self] in self.stored.append($0) }
+        next.resumePending(account: 2)
+        let again = self.store(next)
+        again.send()
+        XCTAssertEqual(again.waiting, [])
+        XCTAssertNil(again.sending)
+        next.resumePending(account: 1)
+        again.send()
+        XCTAssertEqual(again.waiting, [kept], "seen at once")
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(again.waiting, [])
+        XCTAssertEqual(stored.map(\.index), [0])
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// The sign-in ends while one is tried, and somebody else signs in.
+    func testItIsSeenByItsAccountOnly() async throws {
+        let ended: [Error] = [APIError.unauthorized(), APIError.spendCap(message: "")]
+        for (i, answer) in ended.enumerated() {
+            server.refusals = [APIError.server(status: 502, body: nil), answer]
+            uploader.resumePending(account: 1)
+            let store = store()
+            var seen: UnopenedRecordings.Waiting?
+            server.meanwhile = { [unowned self] in
+                guard self.server.refusals.count == 1 else { return } // the second try
+                seen = store.waiting.first
+                self.uploader.hold()
+                store.look()
+            }
+            keep(store, try sound(4))
+            await wait("that round has ended") { server.refusals.isEmpty && store.sending == nil }
+            server.meanwhile = nil
+            let kept = try XCTUnwrap(seen)
+            XCTAssertEqual(store.waiting, [])
+            XCTAssertEqual(refused, [], "nothing is said of it any more")
+
+            uploader.resumePending(account: 2)
+            store.send()
+            XCTAssertEqual(store.waiting, [])
+            store.discard(kept.id)
+            XCTAssertEqual(waiting, 1, "another account can't discard it")
+
+            uploader.resumePending(account: 1)
+            store.look()
+            XCTAssertEqual(store.waiting.map(\.id), [kept.id])
+            store.discard(kept.id)
+            XCTAssertEqual(waiting, 0)
+            XCTAssertEqual(offered, 0, "round \(i)")
+        }
+    }
+
+    /// Kept only when the sign-out is done already: it is still the account's that pressed
+    /// Record, and nobody else's.
+    func testKeptAfterTheSignOut() async throws {
+        let store = store()
+        let press = RecordPress(parentId: nil, aiUsage: "chat", account: store.account)
+        uploader.hold()
+        XCTAssertTrue(store.keep(try sound(4), of: press))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        uploader.resumePending(account: 2)
+        XCTAssertFalse(uploader.holdsUnopened)
+        store.send()
+        XCTAssertNil(store.sending)
+        XCTAssertEqual(server.parents.count, 0)
+        uploader.resumePending(account: 1)
+        XCTAssertTrue(uploader.holdsUnopened)
+        store.send()
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(stored.count, 1)
+    }
+
+    /// The server's answer comes when somebody else is signed in: nothing of it is theirs.
+    func testAnAnswerThatComesToAnotherAccount() async throws {
+        let answers: [Error?] = [APIError.server(status: 403, body: nil), APIError.server(status: 404, body: nil),
+                                 APIError.transport(code: NSURLErrorTimedOut, description: ""), nil]
+        for answer in answers {
+            server.refusals = [answer].compactMap { $0 }
+            server.parents = []
+            uploader.resumePending(account: 1)
+            let store = store()
+            server.meanwhile = { [unowned self] in
+                self.uploader.hold()
+                store.look()
+                self.uploader.resumePending(account: 2)
+            }
+            keep(store, try sound(4), parentId: 7)
+            await wait("the answer") { server.parents.count == 1 && store.sending == nil }
+            server.meanwhile = nil
+            XCTAssertEqual(server.parents.count, 1, "not asked again with the other sign-in")
+            XCTAssertEqual(store.waiting, [])
+            XCTAssertEqual(refused, [])
+            XCTAssertEqual(stored.count, 0)
+            XCTAssertEqual(waiting, 1)
+            uploader.reset(account: 2)
+            XCTAssertEqual(waiting, 1, "their own sign-out leaves it")
+            uploader.reset(account: 1)
+            XCTAssertEqual(waiting, 0)
+        }
+        XCTAssertEqual(offered, 0)
+    }
+
+    /// One that is refused doesn't keep another one from being tried.
+    func testEachIsTriedForItself() async throws {
+        let offline = APIError.transport(code: NSURLErrorNotConnectedToInternet, description: "")
+        server.refusals = [offline]
+        let store = store()
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 2))
+        await wait("the first try") { waits == [2] }
+        await wait("offered") { offered == 1 }
+
+        server.refusals = (0..<20).map { _ in offline }
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 2))
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 1))
+        await wait("all tries") { store.sending == nil && store.waiting.count == 2 }
+        XCTAssertEqual(store.waiting.map(\.pressedAt?.timeIntervalSince1970), [1, 2], "the oldest first")
+        XCTAssertEqual(store.waiting[0].why, "It is sent when Loore can be reached.")
+        XCTAssertEqual(refused, [])
+
+        server.refusals = [APIError.server(status: 409, body: nil), offline]
+        let before = server.parents.count
+        store.send()
+        await wait("the other is on the server") { store.sending == nil && offered == 2 }
+        XCTAssertEqual(server.parents.count, before + 3)
+        XCTAssertEqual(store.waiting.count, 1)
+        XCTAssertNotNil(store.waiting[0].refusal)
+        store.discard(store.waiting[0].id)
+        XCTAssertEqual(store.waiting, [])
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// Discarded while the server opens it.
+    func testDiscardedMeanwhile() async throws {
+        server.refusals = [APIError.spendCap(message: "")]
+        let store = store()
+        keep(store, try sound(4))
+        await wait("refused") { store.waiting.count == 1 && store.sending == nil }
+        server.meanwhile = { [unowned store] in store.discard(store.waiting[0].id) }
+        store.send()
+        await wait("the session is given back") { server.discarded == ["s2"] }
+        XCTAssertEqual(stored.count, 0)
+        XCTAssertEqual(waiting, 0)
+        XCTAssertEqual(offered, 0)
+    }
+
+    /// Its thread was deleted meanwhile.
+    func testWithoutItsThreadItIsKeptAllTheSame() async throws {
+        server.refusals = [APIError.server(status: 404, body: nil)]
+        let store = store()
+        keep(store, try sound(4), parentId: 7)
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(server.parents, [7, nil])
+    }
+
+    func testARecordTappedByAccidentIsNotKept() throws {
+        XCTAssertFalse(keep(store(), try sound(1.5)))
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// Log out right after Voice was left (`AudioCenter.signedOut`), or while the server
+    /// opens it.
+    func testLoggingOutDeletesIt() async throws {
+        let store = store()
+        keep(store, try sound(4))
+        uploader.reset(account: 1)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(waiting, 0)
+        XCTAssertEqual(server.parents.count, 0)
+
+        uploader.resumePending(account: 1)
+        server.meanwhile = { [unowned self] in self.uploader.reset(account: 1) }
+        keep(store, try sound(4))
+        await wait("the session is given back") { server.discarded == ["s1"] }
+        XCTAssertEqual(stored.count, 0)
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// The server ended the sign-in: it waits for the same account.
+    func testASignInThatHasEndedKeepsIt() async throws {
+        let store = store()
+        keep(store, try sound(4))
+        uploader.hold()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(server.parents.count, 0)
+        XCTAssertEqual(waiting, 1)
+        uploader.resumePending(account: 1)
+        store.send()
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(stored.count, 1)
+    }
+}
+
 /// `DictationController.leave()`: the writing form went away for good. The
 /// real controller and recorder, a tone file as the microphone, a stubbed
 /// server and a test upload queue.
 @MainActor
 final class DictationLeaveTests: XCTestCase {
+    /// Sessions made so far: d1, d2, …
+    private var sessions = 0
     private var root: URL!
     private var app: AppState!
     private var uploader: ChunkUploader!
@@ -333,7 +931,8 @@ final class DictationLeaveTests: XCTestCase {
             let path = request.url?.path(percentEncoded: true) ?? ""
             switch (request.httpMethod ?? "", path) {
             case ("POST", APIPath.streamingInit):
-                return StubResponse(status: 200, chunks: [Data(#"{"session_id":"d1","draft_id":5}"#.utf8)],
+                self.sessions += 1
+                return StubResponse(status: 200, chunks: [Data(#"{"session_id":"d\#(self.sessions)","draft_id":5}"#.utf8)],
                                     chunkDelay: self.initDelay)
             case ("GET", APIPath.dashboard):
                 return .json(200, self.dashboard)
@@ -405,6 +1004,33 @@ final class DictationLeaveTests: XCTestCase {
         await wait("discarded") { calls.contains("DELETE /api/drafts/streaming/d1/discard") }
         XCTAssertTrue(stored.isEmpty)
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") })
+    }
+
+    // The form is closed after Stop, and another recording begins while the last piece
+    // is still being sent: the audio session is that one's now, and stays on.
+    func testTheEndOfAStoppedDictationLeavesTheNextRecordingItsSound() async throws {
+        gate.open = false
+        let (first, _) = start()
+        var transcript: String?
+        first.callbacks.finished = { _, content in transcript = content }
+        await wait("recording") { first.state == .recording }
+        await wait("0.5 s recorded") { first.elapsed >= 0.5 }
+        first.stop()
+        XCTAssertNil(first.leave())
+
+        let (second, _) = start()
+        await wait("the next one records") { second.state == .recording && second.elapsed >= 0.5 }
+        gate.open = true
+        await wait("the first one's transcript") { transcript == "hello" }
+
+        XCTAssertEqual(app.audio.session.mode, .recording, "not switched off by the first one's end")
+        XCTAssertTrue(app.audio.activeDictation === second)
+        XCTAssertEqual(second.state, .recording)
+        let heard = second.elapsed
+        await wait("it goes on") { second.elapsed >= heard + 0.5 }
+
+        _ = await second.leave()?.value
+        XCTAssertEqual(app.audio.session.mode, .inactive, "its own end gives the session back")
     }
 
     // The form closed while the session was being made: no recording starts,

@@ -267,6 +267,13 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         XCTAssertEqual(reads, 3)
     }
 
+    /// Waits until it is so, at most as long as a refusal's sign-out may take on the CI's simulator
+    /// (`signOutCeiling`): 7 s on 26 December, after two of 68 s and 286 s in the same test.
+    private func until(_ isSo: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(AccountPartsTestCase.signOutCeiling)
+        while !isSo(), ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
     /// A question that is with the server, which says what holds now; the answer waits.
     private struct Asked {
         let answer = DispatchSemaphore(value: 0)
@@ -281,7 +288,7 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         var asked = Asked()
         server.held = [asked.answer]
         asked.task = Task { await ask() }
-        for _ in 0..<300 where !server.held.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await until { server.held.isEmpty }
         XCTAssertTrue(server.held.isEmpty)
         return asked
     }
@@ -464,7 +471,7 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         let answered = DispatchSemaphore(value: 0)
         server.held = [answered]
         let reading = Task { await changedElsewhere("private", "none", model) }
-        while reads == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await until { reads > 0 }
         await model.submit()
         let sent = try XCTUnwrap(body(of: "POST /api/textmode/start"))
         XCTAssertEqual(sent["privacy_level"] as? String, "public")
@@ -529,11 +536,11 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         }
         // The present one's.
         await log()
-        for _ in 0..<100 where !app.spendCapped { try await Task.sleep(for: .milliseconds(10)) }
+        try await until { app.spendCapped }
         XCTAssertTrue(app.spendCapped)
         server.refusal = refused
         await log()
-        for _ in 0..<100 where app.phase != .signedOut { try await Task.sleep(for: .milliseconds(10)) }
+        try await until { app.phase == .signedOut }
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertNil(app.user)
     }

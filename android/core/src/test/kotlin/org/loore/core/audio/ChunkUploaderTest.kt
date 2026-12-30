@@ -13,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.model.DeletedAccount
@@ -88,6 +89,7 @@ class ChunkUploaderTest {
         assertTrue(first.contains("name=\"chunk\"; filename=\"chunk_0.mp4\"\r\nContent-Type: audio/mp4"))
         assertTrue(first.contains("name=\"mime_type\"\r\n\r\naudio/mp4"))
         assertTrue("every chunk carries this phone's key", first.contains("name=\"device_key\"\r\n\r\n$key"))
+        assertFalse("without a live conversation nothing is said of one", bodies.any { it.contains("store_only") })
         assertEquals("stored chunks leave no files behind", listOf("manifest.json"), files("s1"))
         u.forget("s1")
         assertFalse(File(root, "s1").exists())
@@ -532,6 +534,79 @@ class ChunkUploaderTest {
         relaunched.settle("s12")
         assertEquals(listOf(0, 0), sent)
         assertTrue("an adopted queue may be another account's: a not-found deletes nothing", File(root, "s12/chunk_0.body").exists())
+    }
+
+    /** The last piece is lost on the way, and the server has ended the recording before it is sent again. */
+    @Test
+    fun aPieceThatComesAfterTheServersEndSaysSo() = test {
+        val u = uploader()
+        var tries = 0
+        u.transport = { r ->
+            when {
+                indexOf(r) == 0 -> answer(202)
+                ++tries <= 2 -> throw IOException("lost")
+                else -> answer(400, """{"error":"Streaming session is not active","code":"session_not_active"}""")
+            }
+        }
+        u.open("s15", "http://x/c")
+        u.enqueue("s15", chunk(0))
+        u.enqueue("s15", chunk(1))
+        val outcome = u.settle("s15")
+        assertEquals(listOf(1), outcome.failed)
+        assertEquals(1, outcome.stored)
+        assertTrue(outcome.isOver)
+        assertNull("nothing is wrong with it", outcome.fatalMessage)
+        // Any other refusal says nothing about the recording.
+        u.transport = { answer(400, """{"error":"No chunk"}""") }
+        u.open("s16", "http://x/c")
+        u.enqueue("s16", chunk(0))
+        val other = u.settle("s16")
+        assertEquals(listOf(0), other.failed)
+        assertFalse(other.isOver)
+    }
+
+    /**
+     * A live conversation that was left: the server says only at its end whether something of the recording has no
+     * answer yet. Until then nothing is released, and then it is, also when nothing of it is on the phone any more.
+     */
+    @Test
+    fun whatALiveConversationLeftIsReleasedOnlyWhenItSaysSo() = test {
+        val u = uploader()
+        var online = true
+        val order = mutableListOf<String>()
+        u.transport = { r -> if (!online) throw IOException("offline") else { order += "chunk ${indexOf(r)}"; answer(202) } }
+        u.release = { order += "release $it"; true }
+        u.open("s17", "http://x/c")
+        u.enqueue("s17", chunk(0))
+        u.settle("s17")
+        assertEquals("only sent", listOf("chunk 0"), order)
+        u.offer("s17")
+        assertEquals(listOf("chunk 0", "release s17"), order)
+
+        // Its turn has forgotten it meanwhile.
+        order.clear()
+        u.open("s18", "http://x/c")
+        u.enqueue("s18", chunk(0))
+        u.settle("s18")
+        u.finished("s18")
+        u.offer("s18")
+        assertEquals(listOf("chunk 0", "release s18"), order)
+
+        // A piece is still here: the recording isn't given free before it is there.
+        order.clear()
+        u.open("s19", "http://x/c")
+        u.enqueue("s19", chunk(0))
+        u.settle("s19")
+        online = false
+        u.enqueue("s19", chunk(1))
+        u.settle("s19")
+        u.finished("s19")
+        u.offer("s19")
+        assertEquals(listOf("chunk 0"), order)
+        online = true
+        u.tryAgain()
+        u.awaitReleases()
+        assertEquals(listOf("chunk 0", "chunk 1", "release s19"), order)
     }
 
     @Test

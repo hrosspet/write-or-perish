@@ -132,6 +132,9 @@ final class ChunkUploader: NSObject {
         var movedTo: [String]?
         /// The server's sentences about this recording that were said: each once.
         var said: [String]?
+        /// No session yet: `sessionId` is a name of the phone's own, and nothing is sent
+        /// until the server has opened one (`opened`). nil for all others.
+        var unopened: Unopened?
 
         /// The server could not read the recording's first chunk (this phone's
         /// latest stretch of it): nothing of it can be sent before the next launch.
@@ -150,6 +153,19 @@ final class ChunkUploader: NSObject {
 
         /// The recording had audio when this phone opened it.
         var isContinued: Bool { (serverHeld ?? firstIndex) > 0 }
+    }
+
+    /// What was said before the server had opened the recording, when the screen was left
+    /// (`UnopenedRecordings`): how to open one for it.
+    struct Unopened: Codable, Equatable {
+        var parentId: Int?
+        var aiUsage: String
+        /// When Record was pressed, and how much was said.
+        var pressedAt: Date?
+        var seconds: Double?
+        /// A try to open one has failed; the server's words when it was refused.
+        var hasFailed: Bool?
+        var refusal: String?
     }
 
     /// What `settle` reports before finalize.
@@ -182,6 +198,9 @@ final class ChunkUploader: NSObject {
         /// Its queue is gone (discarded on this phone, or signed out): nothing
         /// is to be finalized, and nothing discarded.
         var gone = false
+        /// The server has ended the recording: with what a live conversation
+        /// answered, or elsewhere.
+        var isEnded = false
     }
 
     /// Sends one prepared upload; injectable for tests.
@@ -395,7 +414,10 @@ final class ChunkUploader: NSObject {
     }
 
     /// Writes the chunk to disk and schedules its upload.
-    func enqueue(sessionId: String, chunk: RecordedChunk) {
+    /// - Parameter storeOnly: a live conversation goes on, and has the words: the
+    ///   server keeps the sound and doesn't turn it into text (docs/LIVE-CALL.md,
+    ///   "The recording that runs along").
+    func enqueue(sessionId: String, chunk: RecordedChunk, storeOnly: Bool = false) {
         guard var manifest = manifests[sessionId] else {
             log.error("enqueue for an unknown session")
             return
@@ -413,6 +435,7 @@ final class ChunkUploader: NSObject {
         form.addField("mime_type", "audio/mp4")
         form.addField("device_key", RecordingDevice.key)
         for (name, value) in Self.identity(digest, of: manifest) { form.addField(name, value) }
+        if storeOnly { form.addField("store_only", "1") }
         let body = form.finalized()
         do {
             try directory(for: sessionId).createIfNeeded(fileManager)
@@ -439,6 +462,58 @@ final class ChunkUploader: NSObject {
     ///   so iOS suspends it soon.
     func paused(sessionId: String, asleep: Bool) { signs.paused(sessionId, asleep: asleep) }
     func resumed(sessionId: String) { signs.resumed(sessionId) }
+
+    /// A recording the server hasn't opened yet: its chunks are kept like all others, under
+    /// the account that pressed Record, and wait. The name it has until then.
+    func openLater(_ unopened: Unopened, account: Int?) -> String {
+        // Not `open`: the server knows nothing of it yet, so it gets no signs of life.
+        var manifest = Manifest(sessionId: "unopened-\(UUID().uuidString)", uploadURL: URL(string: "about:blank")!)
+        manifest.account = account
+        manifest.unopened = unopened
+        manifests[manifest.sessionId] = manifest
+        persist(manifest.sessionId)
+        return manifest.sessionId
+    }
+
+    /// Those of the account signed in now that are complete.
+    func unopened() -> [(name: String, about: Unopened)] {
+        guard !isHeld else { return [] }
+        return manifests.values.filter { $0.closed && $0.account == account }
+            .compactMap { manifest in manifest.unopened.map { (manifest.sessionId, $0) } }
+            .sorted { $0.0 < $1.0 }
+    }
+
+    /// Whether something waits that the signed-in account said, also while it is still written.
+    var holdsUnopened: Bool {
+        manifests.values.contains { $0.unopened != nil && $0.account == account }
+    }
+
+    /// The server has opened no session for it. It stays. False when it isn't the signed-in
+    /// account's (any more): nothing is to be said of it then.
+    func notOpened(_ name: String, refusal: String?) -> Bool {
+        guard unopened().contains(where: { $0.name == name }) else { return false }
+        manifests[name]?.unopened?.hasFailed = true
+        manifests[name]?.unopened?.refusal = refusal
+        persist(name)
+        return true
+    }
+
+    /// The server has opened a session for it: it is one like all others now. False when it
+    /// isn't there any more (signed out, discarded).
+    func opened(_ name: String, as sessionId: String, uploadURL: URL) -> Bool {
+        guard !isHeld, var manifest = manifests[name], manifest.unopened != nil, manifest.account == account,
+              // What the storage has no room for is only in memory.
+              (try? fileManager.moveItem(at: directory(for: name), to: directory(for: sessionId))) != nil
+                || inMemory[name]?.isEmpty == false
+        else { return false }
+        manifests[name] = nil
+        inMemory[sessionId] = inMemory.removeValue(forKey: name)
+        (manifest.sessionId, manifest.uploadURL, manifest.unopened) = (sessionId, uploadURL, nil)
+        manifests[sessionId] = manifest
+        persist(sessionId)
+        startWorker(sessionId)
+        return true
+    }
 
     /// No more chunks for this session.
     func close(sessionId: String) {
@@ -467,6 +542,17 @@ final class ChunkUploader: NSObject {
         return result
     }
 
+    /// Waits until every chunk queued so far is on the server or was given up for
+    /// now; the session goes on. Whether the server has them all.
+    func sent(sessionId: String) async -> Bool {
+        while let worker = workers[sessionId] {
+            await worker.value
+            if workers[sessionId] == worker { workers[sessionId] = nil }
+        }
+        let outcome = outcome(sessionId)
+        return outcome.failed.isEmpty && !outcome.gone && outcome.beyond == 0
+    }
+
     func outcome(_ sessionId: String) -> Outcome {
         guard let manifest = manifests[sessionId] else {
             return Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil, gone: true)
@@ -483,7 +569,8 @@ final class ChunkUploader: NSObject {
                        beyond: chunks.filter { $0.status == .beyond }.count,
                        refusal: failed.isEmpty ? nil : refusals[sessionId],
                        over: manifest.state?.isOver == true
-                           ? overMessages[sessionId] ?? RecordingDevice.endedMessage : nil)
+                           ? overMessages[sessionId] ?? RecordingDevice.endedMessage : nil,
+                       isEnded: manifest.state == .ended || ended.contains(sessionId))
     }
 
     /// The person logs out, so there is no later (#768): retry pauses under
@@ -572,6 +659,7 @@ final class ChunkUploader: NSObject {
         degraded.remove(sessionId)
         halted.remove(sessionId)
         unheard[sessionId] = nil
+        ended.remove(sessionId)
         limitsSaid.remove(sessionId)
         storageFullSaid.remove(sessionId)
         heldSessions.remove(sessionId)
@@ -615,6 +703,12 @@ final class ChunkUploader: NSObject {
             // Another account's recording: it stays for that account, and is
             // never sent with this one's sign-in (#763).
             if let owner = resumed.account, owner != account { continue }
+            // The app ended between the two steps of `opened`: back to the first.
+            var dir = dir
+            if resumed.unopened != nil, dir.lastPathComponent != resumed.sessionId {
+                try? fileManager.moveItem(at: dir, to: directory(for: resumed.sessionId))
+                dir = directory(for: resumed.sessionId)
+            }
             // From an earlier build: this account takes it, as that build did.
             if resumed.account == nil && account != nil { resumed.adopted = true }
             resumed.account = account
@@ -776,7 +870,7 @@ final class ChunkUploader: NSObject {
 
     /// Only the signed-in account's sessions upload, and nothing while held (#763).
     private func mayUpload(_ sessionId: String) -> Bool {
-        guard !isHeld, let manifest = manifests[sessionId] else { return false }
+        guard !isHeld, let manifest = manifests[sessionId], manifest.unopened == nil else { return false }
         return manifest.account == account
     }
 
@@ -807,6 +901,8 @@ final class ChunkUploader: NSObject {
     /// down): later chunks get one attempt each, then go to the background
     /// session, so Stop does not wait 30 s per chunk.
     private var degraded: Set<String> = []
+    /// Sessions the server has ended (`Outcome.isEnded`).
+    private var ended: Set<String> = []
     /// Sessions whose pass over the queue ends here, since the other chunks
     /// would fare the same: the server does not answer and no more chunks come,
     /// or it refuses the recording's audio. The next pass begins anew.
@@ -882,6 +978,8 @@ final class ChunkUploader: NSObject {
         case over(RecordingAnswer.State, String)
         /// The person discarded the recording on this phone.
         case discarded
+        /// An older server has ended the recording (400 `session_not_active`).
+        case notActive
     }
 
     private func upload(_ sessionId: String, index: Int) async {
@@ -954,6 +1052,10 @@ final class ChunkUploader: NSObject {
             mark(sessionId, index, .failed)
             halted.insert(sessionId)
             heard(sessionId, RecordingAnswer(state: state, message: message))
+        case .notActive:
+            ended.insert(sessionId)
+            mark(sessionId, index, .failed)
+            halted.insert(sessionId)
         case .discarded:
             log.info("the recording was discarded on this phone; what is left of it here goes")
             forget(sessionId: sessionId)
@@ -1122,6 +1224,7 @@ final class ChunkUploader: NSObject {
               hasBody(sessionId, index) else { return .giveUp }
         manifests[sessionId]?.chunks[index]?.attempts += 1
         let request = makeRequest(manifest.uploadURL, contentType: record.contentType)
+        let began = now()
         do {
             let (data, http): (Data, HTTPURLResponse)
             if let body = unwritten(sessionId, index) {
@@ -1129,6 +1232,8 @@ final class ChunkUploader: NSObject {
             } else {
                 (data, http) = try await transport(request, bodyFile(sessionId, index))
             }
+            RecordingLog.shared.note("chunk \(index): the server's answer \(http.statusCode) after "
+                                     + "\(Int(now().timeIntervalSince(began) * 1000)) ms")
             return Self.classify(status: http.statusCode, body: data, sha256: record.sha256)
         } catch {
             log.info("chunk \(index) transport error")
@@ -1145,6 +1250,7 @@ final class ChunkUploader: NSObject {
     static let discardedCode = "session_discarded"
     /// An older server: the signed-in account has no such recording (any more).
     static let sessionNotFoundCode = "session_not_found"
+    static let sessionNotActiveCode = "session_not_active"
     /// The server's words at the four-hour bound (backend `LONGEST_RECORDING_TEXT`),
     /// for an answer that carries none (web `LONGEST_RECORDING_MESSAGE`).
     static let longestRecordingMessage = "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."
@@ -1179,6 +1285,7 @@ final class ChunkUploader: NSObject {
                               ?? (code == "chunk_index_out_of_range" ? longestRecordingMessage : limitMessage))
             }
             if answer.code == "digest_mismatch" { return .retry }
+            if answer.code == sessionNotActiveCode { return .notActive }
             if answer.code == "init_parse_failed" {
                 return .fatal("Your audio recording could not be processed. Please try recording again. "
                               + "(\(answer.detail ?? "unknown parse error")) " + keptMessage)

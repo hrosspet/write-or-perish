@@ -27,15 +27,25 @@ import java.util.concurrent.TimeUnit
  * short-lived key and without Loore's cookies.
  *
  * [languages]: the phone's, best first (tags like `cs-CZ`). [decode]: a speech
- * file as samples ([CallVoice.RATE]), null when it isn't one. [onThread] leads to
+ * file as samples ([CallVoice.RATE]), null when it isn't one. [toThread] leads to
  * the call's thread; every answer comes there.
  */
 class LiveCallNetwork(
     private val api: ApiClient,
     private val languages: () -> List<String>,
     private val decode: (ByteArray) -> FloatArray?,
-    private val onThread: (() -> Unit) -> Unit,
+    private val toThread: (() -> Unit) -> Unit,
 ) : CallController.Net {
+    /** Signed out: the requests of the next account carry another sign-in. */
+    @Volatile private var isClosed = false
+
+    private fun onThread(act: () -> Unit) = toThread { if (!isClosed) act() }
+
+    override fun close() {
+        isClosed = true
+        dispatcher.cancelAll()
+    }
+
     /** Of its own: a reply that is followed and a long upload never keep a turn waiting. */
     private val dispatcher = Dispatcher().apply { maxRequestsPerHost = 16 }
 
@@ -47,6 +57,7 @@ class LiveCallNetwork(
         .build()
 
     private fun send(request: ApiRequest, streamed: RequestBody?, timeoutMs: Long, done: (CallAnswer) -> Unit) {
+        if (isClosed) return
         // Tried again on a new connection when the kept one was closed meanwhile, as
         // browsers do. The rest of the app doesn't, because a POST could arrive twice:
         // here the server knows a turn and an end by their key.
@@ -73,7 +84,8 @@ class LiveCallNetwork(
         val text = response.body.string()
         val body = runCatching { LooreJson.parseObject(text) }.getOrNull() ?: JsonObject(emptyMap())
         if (response.isSuccessful) return CallAnswer.Ok(body)
-        api.noteRefusal(response.code, response.header("Content-Type"), text, asked)
+        // A refusal of the account that signed out says nothing about the next one.
+        if (!isClosed) api.noteRefusal(response.code, response.header("Content-Type"), text, asked)
         return CallAnswer.Failed(CallFailure(response.code, body))
     }
 
@@ -99,6 +111,7 @@ class LiveCallNetwork(
      * other one doesn't.
      */
     override fun loadSound(url: String, done: (CallLoaded) -> Unit) {
+        if (isClosed) return
         val call = try {
             if (url.startsWith("/")) {
                 val request = ApiRequest("GET", url, accept = "*/*")
@@ -135,6 +148,7 @@ class LiveCallNetwork(
      * opens it again when it breaks).
      */
     override fun follow(replyId: Int, news: (CallStreamNews) -> Unit): CallStream {
+        if (isClosed) return CallStream {}
         val request = ApiRequest(
             "GET", CallPath.reply(replyId), accept = "text/event-stream",
             extraHeaders = mapOf("Cache-Control" to "no-cache"),

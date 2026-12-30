@@ -44,8 +44,8 @@ final class SimulatedTime: CallTime {
 
 /// A whole call without a phone: the app's side as it is (session, engine,
 /// transcriber, recordings, server) against a simulated person, microphone,
-/// transcription, Loore server and loudspeaker, with everything that can break.
-/// The web's `call/simulation.js`, with a phone's own troubles beside: another
+/// recording that runs along, transcription, Loore server and loudspeaker, with
+/// everything that can break. The web's `call/simulation.js`, with a phone's own troubles beside: another
 /// network, and a microphone that goes away. Every spoken word carries its number
 /// in its sound, so that each can be looked for in the thread afterwards.
 @MainActor
@@ -59,10 +59,21 @@ final class CallSimulation {
         var mutes = true
         /// The phone changes its network, and a phone call takes the microphone.
         var phoneTroubles = true
-        var leaves = false // the call ends because its screen goes
+        var leaves = false // the screen closes, instead of Stop
         var listening = 0.15
+        /// Of these: that it was asked to only listen.
+        var untilStop = 0.1
         var failed = 0.08
         var lateFinal = 0.05
+        /// A conversation that goes on for so many ms, with much interrupting; then
+        /// the live time is used up.
+        var lively: Double?
+        /// Turns that may go on with the last answer (`reflection_live.AGAIN_AFTER`).
+        var again = 8
+        /// The start is refused.
+        var startFails = false
+        /// Ms the server may take to answer the start; nil: it answers at once.
+        var startsWithin: Double?
     }
 
     struct Result {
@@ -71,6 +82,9 @@ final class CallSimulation {
         var waits: [Double]
         var turns: Int
         var dropped: Int
+        var outcomes: [CallOutcome]
+        /// After the live time was used up: turns that went on with the last answer.
+        var again: Int
     }
 
     private static let rate = Double(CallVoice.rate)
@@ -79,6 +93,7 @@ final class CallSimulation {
     private static let wordMs = Double(wordFrames) * frameMs
     private static let heardFrames = 12 // of a word; with fewer it is not understood
     private static let mark: Int16 = 32001 // the next sample is a word's number
+    private static let chunkMs = 15000.0 // of the running recording
 
     // MARK: Chance, always the same for the same seed
 
@@ -267,7 +282,8 @@ final class CallSimulation {
 
     // MARK: Loore's server
 
-    private enum ServerIs: String { case up, gone, hangs, broken }
+    /// `deaf`: it does what it is asked, and its answer is lost.
+    private enum ServerIs: String { case up, gone, hangs, broken, deaf }
 
     private struct Entry {
         var id: Int
@@ -282,6 +298,7 @@ final class CallSimulation {
         var events: [(type: String, data: String)] = []
         var streams: [Stream] = []
         var isStopped = false
+        var isDone = false
         init(id: Int, entryId: Int) {
             self.id = id
             self.entryId = entryId
@@ -308,6 +325,19 @@ final class CallSimulation {
     private var answers: [String: [String: JSONValue]] = [:]
     private var replies: [Int: Reply] = [:]
     private var requests: [(at: Double, path: String)] = []
+    /// The recording that runs along: its chunks (each frame's word), the entry it
+    /// belongs to.
+    private struct Recording {
+        var isOn = true
+        var chunks: [Int: [Int]] = [:]
+        var gone = 0
+        var link: Int?
+        var parent: Int? = 5
+    }
+    private var recording = Recording()
+    private var finalKey: String? // of the turn that Stop sent
+    private var then: Int? // the entry the live time ended with
+    private var again = 0
 
     private func newNode() -> Int { newest += 1; return newest }
 
@@ -322,7 +352,8 @@ final class CallSimulation {
         let kind = random()
         var at = between(900, 2200)
         if kind < options.listening {
-            later(at) { say("listening", [:]) }
+            let isUntilStop = chance(options.untilStop)
+            later(at) { say("listening", isUntilStop ? ["until_stop": true] : [:]) }
         } else if kind < options.listening + options.failed {
             later(at) { say("failed", ["error": "Loore failed here."]) }
         } else {
@@ -336,50 +367,113 @@ final class CallSimulation {
                                  "seconds": 2, "text": .string(part)])
                 }
             }
-            later(at + between(20, 300)) { say("done", ["text": text, "speech": true]) }
+            later(at + between(20, 300)) {
+                reply.isDone = !reply.isStopped
+                say("done", ["text": text, "speech": true])
+            }
         }
         return reply.id
     }
 
     private func flush(_ stream: Stream, _ reply: Reply) {
-        while stream.isOpen, !stream.isOver, serverIs == .up, stream.told < reply.events.count {
+        while stream.isOpen, !stream.isOver, isThere, stream.told < reply.events.count {
             let event = reply.events[stream.told]
             stream.told += 1
             stream.news(.event(type: event.type, data: event.data))
         }
     }
 
+    private var isThere: Bool { serverIs == .up || serverIs == .deaf }
+    private func index(of entry: Int?) -> Int? { entries.firstIndex { $0.id == entry } }
+    private func replaceReply(_ entry: Int?) {
+        replies.values.filter { $0.entryId == entry }.forEach { $0.isStopped = true }
+    }
+
+    /// What the recording holds, joined with the entry it belongs to
+    /// (`live_call_turns.words_of_recording`).
+    private func finalize() {
+        guard recording.isOn else { return }
+        recording.isOn = false
+        finalKey = "the recording"
+        let frames = recording.chunks.sorted { $0.key < $1.key }.flatMap(\.value)
+        var heard: [Int] = []
+        for id in frames where !heard.contains(id) && frames.filter({ $0 == id }).count >= Self.heardFrames {
+            heard.append(id)
+        }
+        note("FINALIZED", "link \(recording.link ?? 0) under \(recording.parent ?? 0) \(heard)")
+        func write(_ words: [Int], _ parent: Int?) {
+            if words.isEmpty { return }
+            entries.append(Entry(id: newNode(), text: words.map(Self.name).joined(separator: " "), parent: parent))
+        }
+        guard let i = index(of: recording.link) else { return write(heard, recording.parent) }
+        let known = Self.numbers(in: entries[i].text)
+        if let answer = replies.values.first(where: { $0.entryId == entries[i].id && !$0.isStopped }), answer.isDone {
+            return write(heard.filter { !known.contains($0) }, answer.id)
+        }
+        replaceReply(entries[i].id)
+        entries[i].text = (known.filter { !heard.contains($0) } + heard).map(Self.name).joined(separator: " ")
+        entries[i].waits = false
+    }
+
     private func takeTurn(_ body: [String: JSONValue]) -> [String: JSONValue] {
         let text = body["text"]?.stringValue ?? ""
-        let recording = body["recording"]?.boolValue == true
+        let isRecording = body["recording"]?.boolValue == true
+        let isFinal = body["final"]?.boolValue == true
         var id = body["replaces"]?.intValue
-        if let id, let i = entries.firstIndex(where: { $0.id == id }) {
-            replies.values.filter { $0.entryId == id }.forEach { $0.isStopped = true }
+            ?? body["after"]?.stringValue.flatMap { answers[$0]?["entry_id"]?.intValue }
+        if let i = index(of: id) {
+            replaceReply(id)
             entries[i].text = text
         } else {
             id = newNode()
             entries.append(Entry(id: id!, text: text, parent: body["parent_id"]?.intValue))
         }
-        if recording, let i = entries.firstIndex(where: { $0.id == id }) { entries[i].waits = true }
-        let replyId = recording ? nil : newReply(id!)
-        note("TURN", "\(id!) reply \(replyId ?? 0) \(text)\(recording ? " + recording" : "")")
-        return ["entry_id": .from(id), "reply_id": .from(replyId)]
+        if isRecording, let i = index(of: id) { entries[i].waits = true }
+        if body["session"] != nil, recording.isOn {
+            recording.link = id
+            if isFinal { recording.isOn = false }
+        }
+        if isFinal { finalKey = body["key"]?.stringValue }
+        if then != nil { again += 1 }
+        let replyId = isRecording ? nil : newReply(id!)
+        var answer: [String: JSONValue] = ["entry_id": .from(id), "reply_id": .from(replyId)]
+        if let lively = options.lively, !isFinal, time.now - beganAt > lively {
+            answer["then"] = "record"
+            then = then ?? id
+        }
+        note("TURN", "\(id!) reply \(replyId ?? 0) \(text)\(isRecording ? " + recording" : "")\(isFinal ? " final" : "")")
+        return answer
     }
 
     private func takeEnd(_ body: [String: JSONValue]) -> [String: JSONValue] {
         let text = body["text"]?.stringValue
-        let recording = body["recording"]?.boolValue == true
+        let isRecording = body["recording"]?.boolValue == true
         let parent = body["parent_id"]?.intValue
+        let isUnheard = body["unheard"]?.boolValue == true || entries.isEmpty
+        let isUnsent = text != nil || isRecording
+        let isOn = recording.isOn
+        if isOn, isUnheard, !isUnsent {
+            if let parent { recording.parent = parent }
+            note("END", "the recording is left")
+            return ["entry_id": .null, "recording": true]
+        }
+        if isOn, !isUnsent { recording.isOn = false }
+        if isOn, isUnsent, !recording.chunks.isEmpty {
+            if let parent { recording.parent = parent }
+            note("END", "the recording is left; \(text ?? "")")
+            return ["entry_id": .null, "recording": true]
+        }
         var id: Int?
-        if text != nil || recording {
+        if isUnsent {
             if let last = entries.last, last.text == text, last.parent == parent {
                 id = last.id
             } else {
                 id = newNode()
-                entries.append(Entry(id: id!, text: text ?? "", parent: parent, waits: recording))
+                entries.append(Entry(id: id!, text: text ?? "", parent: parent, waits: isRecording))
             }
         }
-        note("END", "\(id ?? 0) \(text ?? "")\(recording ? " + recording" : "") under \(parent ?? 0)")
+        if isOn, isUnsent { recording.link = id }
+        note("END", "\(id ?? 0) \(text ?? "")\(isRecording ? " + recording" : "") under \(parent ?? 0)")
         return ["entry_id": .from(id)]
     }
 
@@ -388,10 +482,26 @@ final class CallSimulation {
         if let given = answers[key] { return .success(given) }
         var answer: [String: JSONValue] = [:]
         switch path {
+        case CallPath.start:
+            if options.startFails { return .failure(CallFailure(status: 503)) }
+            return .success(["call_id": "c", "parent_id": 5, "transcription": ["value": "s", "url": "wss://x"]])
         case CallPath.secret: return .success(["value": "s", "url": "wss://x"])
+        case CallPath.recording:
+            guard recording.isOn else { return .failure(CallFailure(status: 404)) }
+            let before = body["before"]?.intValue ?? 0
+            recording.gone = max(recording.gone, before)
+            recording.chunks = recording.chunks.filter { $0.key >= before }
+            recording.parent = body["parent_id"]?.intValue
+            if recording.link == body["entry_id"]?.intValue { recording.link = nil }
+            note("LETS GO", "before \(before) of \(body["entry_id"]?.intValue ?? 0)")
         case CallPath.turn:
             if body["text"]?.stringValue?.isEmpty != false, body["recording"] == nil {
                 return .failure(CallFailure(status: 400, body: ["error": "There are no words.", "code": "empty"]))
+            }
+            if finalKey != nil { return .failure(CallFailure(status: 404, body: ["code": "call_over"])) }
+            if then != nil, body["final"] == nil, again >= options.again {
+                note("LIVE OVER")
+                return .failure(CallFailure(status: 409, body: ["code": "live_over"]))
             }
             answer = takeTurn(body)
         case CallPath.stop: replies[body["reply_id"]?.intValue ?? 0]?.isStopped = true
@@ -402,6 +512,89 @@ final class CallSimulation {
         return .success(answer)
     }
 
+    // MARK: The recording that runs along
+
+    /// Its chunks go out as `ChunkUploader` sends them: five tries, and what is still
+    /// on the phone then again when the network is back.
+    private final class Tape: CallAlong {
+        unowned let world: CallSimulation
+        let sessionId = "rec"
+        var isOn = true
+        var frames: [Int] = []
+        private var number = 0
+        private var since = 0.0
+        private var pending = 0
+        private var failed: [(Int, [Int])] = []
+        private var waiting: [CallLater<Bool>] = []
+        var isDiscarded = false
+        init(_ world: CallSimulation) { self.world = world }
+
+        func hear(_ word: Int?) {
+            if let word { frames.append(word) }
+            since += CallSimulation.frameMs
+            if since >= CallSimulation.chunkMs { cut() }
+        }
+
+        func cut() {
+            if since > 0 {
+                upload(number, frames, 0)
+                number += 1
+            }
+            frames = []
+            since = 0
+        }
+
+        private func upload(_ index: Int, _ frames: [Int], _ i: Int) {
+            if i == 0 { pending += 1 }
+            let isThere = world.isThere
+            world.later(isThere ? world.between(100, 500) : 200) { [self] in
+                if isThere, world.isThere {
+                    if world.recording.isOn, index >= world.recording.gone { world.recording.chunks[index] = frames }
+                    if world.serverIs == .up { return settled() }
+                }
+                guard i < 4 else {
+                    failed.append((index, frames))
+                    return settled()
+                }
+                world.later([2000, 4000, 8000, 16000][i]) { self.upload(index, frames, i + 1) }
+            }
+        }
+
+        private func settled() {
+            pending -= 1
+            guard pending == 0 else { return }
+            let told = waiting
+            waiting = []
+            told.forEach { $0.set(true) }
+        }
+
+        func retry() {
+            let again = failed
+            failed = []
+            again.forEach { upload($0.0, $0.1, 0) }
+        }
+
+        func next() -> CallLater<Int> {
+            cut()
+            return CallLater(number)
+        }
+        func stop() -> CallLater<Bool> {
+            if isOn {
+                isOn = false
+                cut()
+            }
+            return CallLater(true)
+        }
+        func saved() -> CallLater<Bool> {
+            cut()
+            if pending == 0 { return CallLater(true) }
+            let later = CallLater<Bool>()
+            waiting.append(later)
+            return later
+        }
+        func discard() { isDiscarded = true }
+    }
+
     /// The network between the app and the two servers.
     private final class Network: CallNetwork {
         unowned let world: CallSimulation
@@ -409,7 +602,7 @@ final class CallSimulation {
 
         private func isBroken(_ timeout: Double, _ done: @escaping @MainActor (CallAnswer) -> Void) -> Bool {
             switch world.serverIs {
-            case .up: return false
+            case .up, .deaf: return false
             case .gone: world.later(world.between(5, 200)) { done(.failure(CallFailure())) }
             case .hangs: world.later(timeout * 1000) { done(.failure(CallFailure())) }
             case .broken: world.later(world.between(20, 200)) { done(.failure(CallFailure(status: 502))) }
@@ -421,13 +614,15 @@ final class CallSimulation {
                   _ done: @escaping @MainActor (CallAnswer) -> Void) {
             world.requests.append((world.time.now, path))
             if isBroken(min(timeout, 20), done) { return }
-            let ms = world.between(60, 500)
+            let slowest = path == CallPath.start ? world.options.startsWithin : nil
+            let ms = slowest.map { world.between(0, $0) } ?? world.between(60, 500)
+            if slowest != nil { world.later(ms) { [world] in world.note("STARTED") } }
             let answer = world.answer(path, body)
-            world.later(ms) { done(answer) }
+            world.later(ms) { [world] in done(world.serverIs == .deaf ? .failure(CallFailure()) : answer) }
         }
 
         func postLast(_ path: String, _ body: [String: JSONValue]) {
-            if world.serverIs == .up { _ = world.answer(path, body) }
+            if world.isThere { _ = world.answer(path, body) }
         }
 
         func upload(_ upload: CallUpload, _ done: @escaping @MainActor (CallAnswer) -> Void) {
@@ -453,18 +648,20 @@ final class CallSimulation {
                 world.entries[i].text = (stays.map(CallSimulation.name) + [text]).joined(separator: " ")
                 world.entries[i].waits = false
             }
-            let replyId = upload.reply ? world.newReply(upload.entryId) : nil
+            let started = world.replies.values.first { $0.entryId == upload.entryId && !$0.isStopped }
+            let replyId = !upload.reply ? nil : started?.id ?? (world.finalKey == nil ? world.newReply(upload.entryId) : nil)
             world.note("TRANSCRIBED", "\(upload.entryId) \(text)")
-            world.later(world.between(1000, 3000)) {
+            world.later(world.between(1000, 3000)) { [world] in
+                if world.serverIs == .deaf { return done(.failure(CallFailure())) }
                 done(.success(["entry_id": .from(upload.entryId), "text": .string(text), "reply_id": .from(replyId)]))
             }
         }
 
         func follow(_ replyId: Int, _ news: @escaping @MainActor (CallStreamNews) -> Void) -> CallStream {
             let stream = Stream(news)
-            world.later(world.serverIs == .up ? 50 : 100) { [world] in
+            world.later(world.isThere ? 50 : 100) { [world] in
                 if stream.isOver { return }
-                guard world.serverIs == .up else { return stream.lose(refused: world.serverIs == .broken) }
+                guard world.isThere else { return stream.lose(refused: world.serverIs == .broken) }
                 stream.isOpen = true
                 news(.open)
                 guard let reply = world.replies[replyId] else { return }
@@ -598,7 +795,7 @@ final class CallSimulation {
         var plan: [(at: Double, what: () -> Void)] = []
         var exchanges: [(from: Double, until: Double)] = []
         var endAt = Double.infinity
-        if options.conversation {
+        if options.conversation || options.lively != nil {
             exchanges.append(sayExchange(800))
         } else {
             var at = 600.0
@@ -628,10 +825,11 @@ final class CallSimulation {
             serviceIsSilent = silent
             if silent { sockets.forEach { $0.isDead = true } } else if !up { sockets.forEach { $0.lose() } }
         }
+        let tape = Tape(self)
         func server(_ how: ServerIs) {
             note("SERVER", how.rawValue)
             serverIs = how
-            if how == .up { return }
+            if how == .up { return tape.retry() }
             for reply in replies.values {
                 let streams = reply.streams
                 reply.streams = []
@@ -642,32 +840,51 @@ final class CallSimulation {
             breaks([{ service(false, false) }, { service(true, true) }], { service(true, false) })
         }
         if options.networkFails, chance(0.5) {
-            breaks([{ server(.gone) }, { server(.hangs) }, { server(.broken) }], { server(.up) })
+            breaks([{ server(.gone) }, { server(.hangs) }, { server(.broken) }, { server(.deaf) }], { server(.up) })
         }
 
         var outcomes: [CallOutcome] = []
-        var isMicrophoneOn = true
         var isMuted = false
         var isTaken = false // a phone call has the microphone
         var isEnded = false
+        var isAlone = false // the recording goes on without the call
         let network = Network(self)
         let player = Player(self)
         let queue = CallRecordingQueue(network: network, time: time)
+        /// The usual Stop of a recording.
+        func stopRecording() {
+            isAlone = false
+            note("FINALIZES")
+            _ = tape.stop()
+            tape.saved().then { [unowned self] _ in
+                requests.append((time.now, "finalize"))
+                if isThere { finalize() }
+            }
+        }
         var state = ""
+        let callServer = CallServer(network: network, time: time)
         let session = CallSession(
-            time: time, network: network, queue: queue, player: player,
-            timing: CallTiming(time: time) { _, _ in },
-            started: CallStart(callId: "c", parentId: 5, secret: CallSecret(value: "s", url: "wss://x")),
+            time: time, server: callServer, queue: queue, player: player,
+            timing: CallTiming(time: time) { _, _ in }, along: tape, starting: callServer.start(5),
             nodeId: 5, callKey: "k",
             onView: { [unowned self] view in
                 let next = view.state.rawValue + (view.note.map { " (\($0.prefix(30)))" } ?? "")
                 if next != state { note("state", next) }
                 state = next
             },
-            onOver: { [unowned self] in outcomes.append($0); note("OVER", "\($0)") })
-        session.onDeaf = { isMicrophoneOn = false }
+            onOver: { [unowned self] in
+                outcomes.append($0)
+                note("OVER", "\($0)")
+                switch $0.how {
+                case .recording(.finalize): stopRecording()
+                case .recording: isAlone = true
+                default: tape.isOn = false
+                }
+            })
 
-        if options.mutes, !options.conversation, chance(0.3) {
+        session.begin(with: [], isAnswered: false)
+
+        if options.mutes, !options.conversation, options.lively == nil, chance(0.3) {
             let at = between(0, endAt)
             plan.append((at, { [unowned self] in isMuted = true; note("MUTES"); session.mute(true) }))
             plan.append((at + between(500, 5000), { [unowned self] in
@@ -676,7 +893,7 @@ final class CallSimulation {
                 session.mute(false)
             }))
         }
-        if options.phoneTroubles, !options.conversation {
+        if options.phoneTroubles, !options.conversation, options.lively == nil {
             if chance(0.3) {
                 plan.append((between(0, endAt), { [unowned self] in note("OTHER NETWORK"); session.networkChanged() }))
             }
@@ -691,10 +908,30 @@ final class CallSimulation {
             }
         }
 
+        // They fall into Loore's words most of the time, soon after it began, and
+        // else answer quickly.
+        var nextAt: Double?
+        func goOnLively(_ t: Double) {
+            if isAlone || !outcomes.isEmpty { endAt = t; return }
+            guard let until = exchanges.last?.until, t >= until else { return }
+            if nextAt == nil, begins.contains(where: { $0 - beganAt > until }) {
+                nextAt = chance(0.7) ? t + between(200, 2000) : .infinity
+            }
+            let isSilent = time.now - max(player.endedAt, beganAt + until) > 1000
+            if let at = nextAt ?? .some(until + 12000), t >= at || (nextAt == .infinity && isSilent) {
+                nextAt = nil
+                exchanges.append(sayExchange(t + 20))
+            }
+        }
+
         var t = 0.0
-        while t < endAt + 9000 {
+        // Stop as Loore begins to speak: that answer is said to its end.
+        func isBeingSaid() -> Bool { state == CallPicture.State.speaking.rawValue && outcomes.isEmpty }
+        while t < endAt + 9000 || (isBeingSaid() && t < endAt + 60000) {
             for step in plan where step.at > t - Self.frameMs && step.at <= t { step.what() }
-            if options.conversation, !isEnded, let until = exchanges.last?.until, t >= until + 1000 {
+            if options.lively != nil, !isEnded {
+                goOnLively(t)
+            } else if options.conversation, !isEnded, let until = exchanges.last?.until, t >= until + 1000 {
                 // The next exchange, when Loore has answered (or nothing comes).
                 let answered = begins.last { $0 - beganAt > until }
                 let isDone = answered.map { time.now - max($0, player.endedAt) >= 2000 } ?? (t >= until + 15000)
@@ -704,10 +941,14 @@ final class CallSimulation {
             }
             if !isEnded, t >= endAt {
                 isEnded = true
-                note("ENDS")
-                session.end(options.leaves ? .leave : .person)
+                note("ENDS", options.leaves ? "leaves" : "")
+                if options.leaves {
+                    session.leave()
+                    // What it heard last goes out, too (`VoiceRecorder.leave`).
+                    _ = tape.stop()
+                } else if isAlone { stopRecording() } else { session.stop() }
             }
-            let i = spoken.firstIndex { t >= $0.from && t < $0.from + Self.wordMs }
+            let i = spoken.lastIndex { t >= $0.from && t < $0.from + Self.wordMs }
             let loud = i.map { 5000 + 6000 * abs(sin((t - spoken[$0].from) / 40 + 0.4)) } ?? 12
             var samples = (0..<CallVoice.frame).map { Int16(loud * sin(Double($0) / 4)) }
             if let i {
@@ -718,13 +959,16 @@ final class CallSimulation {
             }
             time.pass(Self.frameMs)
             player.step()
-            if isMicrophoneOn, !isTaken {
+            if tape.isOn, !isTaken {
+                // Muted, nothing is recorded.
+                if !isMuted { tape.hear(i.map { spoken[$0].id }) }
                 session.frame(isMuted ? [Int16](repeating: 0, count: CallVoice.frame) : samples)
             }
             t += Self.frameMs
         }
 
         // Everything works again, and time passes.
+        let isStillOn = tape.isOn
         let requestsDuring = requests.count
         service(true, false)
         server(.up)
@@ -732,6 +976,8 @@ final class CallSimulation {
         let requestsThen = requests.count
         let socketsLeft = sockets.count
         time.pass(300_000)
+        // What the app could not finish it offers when it is opened again.
+        if recording.isOn, !recording.chunks.isEmpty, !tape.isDiscarded { finalize() }
 
         // What must be true.
         var problems: [String] = []
@@ -743,15 +989,14 @@ final class CallSimulation {
         }
         let order = entries.flatMap { Self.numbers(in: $0.text) }
         if zip(order, order.dropFirst()).contains(where: { $0 > $1 }) { problems.append("ORDER \(order)") }
-        if isMicrophoneOn { problems.append("MICROPHONE ON") }
+        if isStillOn { problems.append("MICROPHONE ON") }
         if socketsLeft > 0 { problems.append("SOCKET OPEN") }
         if requests.count != requestsThen { problems.append("REQUESTS GO ON") }
-        if requestsDuring > 40 + 12 * exchanges.count { problems.append("REQUESTS \(requestsDuring)") }
-        if let last = outcomes.last, !last.trying {
-            if let unsaved = last.unsaved { problems.append("UNSAVED \(unsaved)") }
-        } else {
-            problems.append("NOT OVER")
-        }
+        if requestsDuring > 45 + 14 * exchanges.count { problems.append("REQUESTS \(requestsDuring)") }
+        if outcomes.count != (options.leaves && !isAlone ? 0 : 1) { problems.append("OVER \(outcomes.count)") }
+        // One answer to an entry.
+        let standing = replies.values.filter { !$0.isStopped }.map(\.entryId)
+        if Set(standing).count < standing.count { problems.append("TWO REPLIES \(standing.sorted())") }
 
         // How well it went.
         let turns = requests.filter { $0.path == CallPath.turn }.map { $0.at - beganAt }
@@ -766,6 +1011,7 @@ final class CallSimulation {
                 waits.append(final - exchange.until)
             }
         }
-        return Result(problems: problems, log: log, waits: waits, turns: exchanges.count, dropped: dropped)
+        return Result(problems: problems, log: log, waits: waits, turns: exchanges.count, dropped: dropped,
+                      outcomes: outcomes, again: again)
     }
 }

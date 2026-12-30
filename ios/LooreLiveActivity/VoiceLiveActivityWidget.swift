@@ -7,7 +7,6 @@ import WidgetKit
 struct LooreLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         VoiceLiveActivityWidget()
-        CallLiveActivityWidget()
     }
 }
 
@@ -15,7 +14,8 @@ struct LooreLiveActivityBundle: WidgetBundle {
 /// while recording only Pause/Resume and Stop; once Loore replies, Record, and
 /// in a Glean-card conversation a labeled Glean button beside it (#475). The
 /// reply's own play/pause and ±10 s stay in the Now Playing controls. While a
-/// change in the thread waits for approval there is no Record (2026-11-12).
+/// change in the thread waits for approval there is no Record (2026-11-12). A live
+/// conversation shows its state in a word, with Mute and Stop.
 struct VoiceLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: VoiceActivityAttributes.self) { context in
@@ -110,6 +110,12 @@ private struct StatusText: View {
         case .replying: return "Loore is replying"
         case .finished: return "Reply finished"
         case .gleaning: return state.gleanAccepted ? "Gleaning" : "Gleaning…"
+        case .listening: return state.muted ? "Muted" : "Listening"
+        case .considering: return "Thinking"
+        case .speaking: return "Loore is speaking"
+        case .reconnecting: return "Reconnecting"
+        case .noMicrophone: return "No microphone"
+        case .held: return "Waiting for the microphone"
         }
     }
 
@@ -138,7 +144,10 @@ private struct StatusText: View {
             Text("Open Loore to read it when it's ready")
         case .gleaning:
             Text("Loore · Glean")
-        case .ready, .starting, .sending, .thinking, .replying, .finished:
+        case .held:
+            Text("A call or another app has it")
+        case .ready, .starting, .sending, .thinking, .replying, .finished,
+             .listening, .considering, .speaking, .reconnecting, .noMicrophone:
             Text("Loore · Voice")
         }
     }
@@ -157,11 +166,14 @@ private struct CompactStatus: View {
                     .frame(maxWidth: 52)
                     .foregroundStyle(Palette.accent)
             }
-        case .paused, .interrupted:
+        case .paused, .interrupted, .held:
             Image(systemName: "pause.fill").foregroundStyle(Palette.accent)
-        case .starting, .sending, .thinking, .gleaning:
+        case .starting, .sending, .thinking, .gleaning, .considering, .reconnecting:
             Image(systemName: "ellipsis").foregroundStyle(Palette.accent)
-        case .replying:
+        case .listening, .noMicrophone:
+            Image(systemName: state.muted || state.phase == .noMicrophone ? "mic.slash.fill" : "mic.fill")
+                .foregroundStyle(Palette.accent)
+        case .replying, .speaking:
             Image(systemName: "waveform").foregroundStyle(Palette.accent)
         case .finished, .ready:
             Image(systemName: "mic.fill").foregroundStyle(Palette.accent)
@@ -169,7 +181,8 @@ private struct CompactStatus: View {
     }
 }
 
-/// Recording: Pause (or Resume) and Stop. Replying or done: Record, after the
+/// Recording: Pause (or Resume) and Stop. A live conversation: Mute (or Unmute) and
+/// Stop; after a phone call Continue and Stop. Replying or done: Record, after the
 /// Glean button in a Glean-card conversation. Gleaning: nothing to press.
 private struct Controls: View {
     let state: VoiceActivityAttributes.ContentState
@@ -191,6 +204,23 @@ private struct Controls: View {
             case .paused, .interrupted:
                 RoundButton(intent: ResumeVoiceRecordingIntent(), symbol: "play.fill",
                             label: "Resume recording", filled: false, size: size)
+                RoundButton(intent: StopVoiceRecordingIntent(), symbol: "stop.fill",
+                            label: "Stop and send", filled: true, size: size)
+            case .listening, .considering, .speaking, .reconnecting, .noMicrophone:
+                if state.last {
+                    EmptyView()
+                } else if state.muted {
+                    RoundButton(intent: ResumeVoiceRecordingIntent(), symbol: "mic.slash.fill",
+                                label: "Unmute", filled: false, size: size)
+                } else {
+                    RoundButton(intent: PauseVoiceRecordingIntent(), symbol: "mic.fill",
+                                label: "Mute", filled: false, size: size)
+                }
+                RoundButton(intent: StopVoiceRecordingIntent(), symbol: "stop.fill",
+                            label: "Stop and send", filled: true, size: size)
+            case .held:
+                RoundButton(intent: ResumeVoiceRecordingIntent(), symbol: "play.fill",
+                            label: "Continue", filled: false, size: size)
                 RoundButton(intent: StopVoiceRecordingIntent(), symbol: "stop.fill",
                             label: "Stop and send", filled: true, size: size)
             case .replying, .finished, .ready:

@@ -1939,6 +1939,30 @@ only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
 
+## One way to speak (2026-12-29)
+
+The web's (`docs/LIVE-CALL.md`, part "Android"; A.258): there is no call any more.
+Record on the Voice screen starts the usual recording, and for an account with
+`live_call` a live conversation listens to the same microphone. Without `live_call`
+nothing is different from the released app.
+
+- **Gone:** the call screen, "Start a call", `AppRoute.Call`, `CallService` and its
+  notification. `/call?node=` opens Voice in that thread.
+- **The turn** (`VoiceTurnController`) has a `VoiceLive`, which `CallController` is:
+  press, open, mute, stop, reset, and `CallOver`, how it ended: answered, ended, or the
+  recording goes on alone (`CallAlone` says why).
+- **One microphone:** `CallMicrophone` gives the recorder what the conversation hears.
+  `VoiceRecorder.cut()` closes a piece at an answered turn, `storeOnly` marks the pieces
+  that live writes down.
+- **The screen** is `LiveRecording`, with the words of `LiveWord`; the notification is
+  the recording's own, with "Mute", "Unmute" or "Continue", and "Stop".
+- **An answer that was spoken over** (`interrupted`): `SpokenOver` in the model,
+  `SpokenOverAnswer` in the thread and in quotes.
+- **Signing out** ends the requests of all conversations of the account, and a
+  transcription key that arrives later is not kept (`CallSecrets.epoch`).
+- **To look at it:** README, "The live conversation on the emulator"
+  (`scripts/voice_walk.py`).
+
 ## Home asks the first question of a person without an invitation (2026-12-22)
 
 For an account that signed up without an invitation (`free_period.source`
@@ -2127,6 +2151,9 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
 
 ## A live call (2026-12-23)
 
+*The call screen, "Start a call" and `CallService` below are gone since "One way to
+speak"; the rules, the sound and the phone's side are in use there.*
+
 The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
 "Start a call" on the Voice screen, only where the server says `live_call`
 (`LIVE_CALL_V1`, off by default). `AppRoute.Call`, `/call?node=`.
@@ -2163,8 +2190,8 @@ The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
   before the call is on is said (`CallSound.isLost`); "End" and "Mute" on the
   notification work while the call starts; a headset that goes during a phone
   call never makes Loore go on aloud by itself.
-- **To look at it without a microphone, a model or a payment:** README, "A live
-  call on the emulator" (`scripts/call_walk.py`).
+- The walk of this version was `scripts/call_walk.py`; its follower is
+  `scripts/voice_walk.py`.
 
 ## Errands (2026-12-23)
 

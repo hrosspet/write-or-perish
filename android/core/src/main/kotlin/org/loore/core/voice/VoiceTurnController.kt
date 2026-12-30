@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,12 +15,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import org.loore.core.audio.PcmSource
 import org.loore.core.audio.RecordingDevice
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.ToneSynth
+import org.loore.core.audio.UnopenedRecordings
+import org.loore.core.audio.UploadOutcome
 import org.loore.core.audio.VoiceRecorder
+import org.loore.core.call.CallAlone
+import org.loore.core.call.CallAlong
+import org.loore.core.call.CallEndReason
+import org.loore.core.call.CallOutcome
+import org.loore.core.call.CallOver
 import org.loore.core.feature.ToolApproval
 import org.loore.core.json.LooreJson
 import org.loore.core.json.intValue
@@ -48,6 +58,9 @@ enum class LockScreenGlean { READY, WAITING }
  * Audio never stops between the record tap and the end of the reply: the
  * thinking cue starts before the microphone stops and whenever the queue
  * drains while TTS is still generating (design §3.16).
+ *
+ * With [live] a recording is a live conversation (docs/LIVE-CALL.md): Loore
+ * answers in the pauses, and Stop is answered as it always was ([liveOver]).
  *
  * Every asynchronous continuation checks `generation`: cancel and continue
  * bump it, so late answers from an abandoned turn change nothing.
@@ -169,6 +182,12 @@ class VoiceTurnController(
          * waits, no new turn starts ([newTurnRefusalReason]).
          */
         val waitingApprovals: List<ToolApproval> = emptyList(),
+        /** The recording is a live conversation (docs/LIVE-CALL.md); [CallController] knows how it goes. */
+        val isLive: Boolean = false,
+        /** Why the recording goes on without the live conversation it was to be; null for any other. */
+        val alone: CallAlone? = null,
+        /** Stop was pressed while the server still opens the live recording: it follows as soon as that is open. */
+        val isStopWaiting: Boolean = false,
         /**
          * The Voice screen opens the approval dialog now; it calls
          * [approvalDialogOpened] when it does. Set once the reply's audio has
@@ -185,7 +204,7 @@ class VoiceTurnController(
                 State.PLAYING, State.DONE -> Phase.PLAYBACK
             }
 
-        val isStopping: Boolean get() = state == State.STOPPING
+        val isStopping: Boolean get() = state == State.STOPPING || (state == State.STARTING && isStopWaiting)
         val isActive: Boolean get() = state != State.IDLE && state != State.DONE
         val approvalWaiting: Boolean get() = waitingApprovals.isNotEmpty()
         val isGleaning: Boolean get() = gleanPhase != GleanPhase.Idle
@@ -241,7 +260,9 @@ class VoiceTurnController(
         get() = _snapshot.value.state
         private set(value) {
             val old = _snapshot.value.state
-            mutate { it.copy(state = value) }
+            mutate { it.copy(state = value, isStopWaiting = it.isStopWaiting && value == State.STARTING) }
+            // Nothing records any more.
+            if (phase != Phase.RECORDING) endLive()
             // The approval dialog waits for the reply's audio to end (or for any
             // turn in progress to settle) before it opens by itself.
             if (value != old) openApprovalDialogIfDue()
@@ -309,6 +330,13 @@ class VoiceTurnController(
         get() = _snapshot.value.approvalDialogDue
         private set(value) = mutate { it.copy(approvalDialogDue = value) }
 
+    var isLive: Boolean
+        get() = _snapshot.value.isLive
+        private set(value) = mutate { it.copy(isLive = value) }
+    var alone: CallAlone?
+        get() = _snapshot.value.alone
+        private set(value) = mutate { it.copy(alone = value) }
+
     val phase: Phase get() = _snapshot.value.phase
     val isStopping: Boolean get() = _snapshot.value.isStopping
     val isActive: Boolean get() = _snapshot.value.isActive
@@ -375,6 +403,26 @@ class VoiceTurnController(
      * while this is true.
      */
     var userGleans: () -> Boolean = { true }
+
+    /** The live conversation of an account that has it. */
+    var live: VoiceLive? = null
+        set(value) {
+            field = value
+            value?.onNode = ::liveNode
+            value?.onOver = ::liveOver
+            value?.onTaken = { began -> if (began) systemInterruptionBegan() else systemInterruptionEnded() }
+            value?.onHeadsetLost = { headsetMicLost() }
+            value?.onSaidLast = { if (isLive && state == State.STOPPING) cueOn() }
+        }
+
+    /** Something that was said is only in an interrupted recording: the owner looks for it, to offer it. */
+    var onInterruptedLeft: (() -> Unit)? = null
+
+    /** Left before the server had opened the recording, or it could not be reached: what was heard, the node it goes under, and the AI usage. Whether it is kept. */
+    var onLeftUnopened: ((PcmSource, Int?, String) -> Boolean)? = null
+
+    /** The account's AI usage at the press on Record: at the end of the sign-in there is none to ask. */
+    private var usageAtStart = "none"
 
     /** Whether the app is in the foreground; the glean wait counts its limits only then. */
     var appIsActive: () -> Boolean = { true }
@@ -448,6 +496,25 @@ class VoiceTurnController(
     private class StopStream : RuntimeException(null, null, false, false)
 
     private var generation = 0
+
+    /** The recorder's end, once for each recording. */
+    private var recorderStop: Deferred<UploadOutcome>? = null
+
+    /**
+     * This recording was a live conversation: its Stop may have been answered though that
+     * answer never came here. The server has ended the recording then, and its status
+     * names the reply.
+     */
+    private var wasLive = false
+
+    /** The recorder was left, not stopped: the live conversation ends with the screen. */
+    private var isLeaving = false
+
+    /** What becomes of the recording of a live conversation that was left. */
+    private var liveLeft: Deferred<RecordingLeft>? = null
+
+    /** Seconds of the recording that Loore has answered already. */
+    private var answeredSeconds = 0.0
     private var sessionId: String? = null
     private var currentNodeId: Int? = null
     private var nodes = mutableMapOf<Int, NodeTrack>()
@@ -652,21 +719,34 @@ class VoiceTurnController(
         untranscribedSaid = false
         gleaningDone = false
         turnUserNodeId = null
+        recorderStop = null
+        isLeaving = false
+        answeredSeconds = 0.0
         elapsed = draft?.recordedSeconds ?: 0.0
         audio.refreshNowPlaying()
+        // A recording that is gone on with is today's: there is no conversation it belongs to.
+        val live = live?.takeIf { draft == null && it.isOffered }
+        usageAtStart = aiUsage()
         try {
-            audio.activateForRecording()
+            if (live != null) {
+                audio.activateForLive()
+                isLive = live.press(threadParentId)
+                if (!isLive) alone = CallAlone.REFUSED
+            }
+            if (!isLive) audio.activateForRecording()
         } catch (e: Exception) {
             failStart(START_FAILED_MESSAGE)
             return
         }
+        wasLive = isLive
+        recorder.storeOnly = isLive
         flowJob = launch {
             val sid: String
             if (draft != null) {
                 sid = draft.sessionId
             } else {
                 val parentId = threadParentId
-                val usage = aiUsage()
+                val usage = usageAtStart
                 // Its own job: leaving the screen cancels this flow, and a
                 // cancelled request could leave a session on the server whose id
                 // never arrives here, so it would never be discarded.
@@ -682,7 +762,7 @@ class VoiceTurnController(
                 val error = result.exceptionOrNull()
                 if (error != null) {
                     if (gen != generation) return@launch
-                    startRefused(error, parentId, gen)
+                    startRefused(error, parentId, usage, gen)
                     return@launch
                 }
                 sid = result.getOrThrow().sessionId
@@ -727,14 +807,197 @@ class VoiceTurnController(
                 }
                 recorder.releaseHeldChunks(claimed.nextChunkIndex ?: draft.chunkCount)
             }
+            val stops = snapshot.value.isStopWaiting
             state = State.RECORDING
             startTicker(gen)
             audio.refreshNowPlaying()
+            if (isLive) this@VoiceTurnController.live?.open(Along(gen, sid), threadParentId, entry)
+            if (stops) stop()
+        }
+    }
+
+    // MARK: The live conversation of the recording (docs/LIVE-CALL.md)
+
+    /** The recording [sessionId] as the conversation sees it. */
+    private inner class Along(private val gen: Int, override val sessionId: String) : CallAlong {
+        /** How long the recording was at each cut. */
+        private val cuts = HashMap<Int, Double>()
+
+        override fun next(): Int {
+            if (gen != generation) return 0
+            return recorder.cut().also { cuts[it] = recorder.elapsed }
+        }
+
+        override fun answered(before: Int) {
+            if (gen == generation) answeredSeconds = max(answeredSeconds, cuts[before] ?: 0.0)
+        }
+
+        /** Whether the server has all of it. */
+        private var isStored: Deferred<Boolean>? = null
+
+        override fun stop(saved: () -> Unit) {
+            if (gen != generation) return saved()
+            // What the server keeps of it is offered when the conversation's end says so.
+            val left = if (isLeaving) recorder.leave(offered = false, discard = { backend.discard(it) }).also { liveLeft = it } else null
+            val end = if (left == null) stopRecorder() else null
+            val stored = scope.async { left?.let { it.await() is RecordingLeft.Stored } ?: end!!.await().failed.isEmpty() }
+            isStored = stored
+            launch {
+                stored.join()
+                saved()
+            }
+        }
+
+        override fun left() {
+            launch {
+                isStored?.await()
+                // While this phone still holds a part, the recording is offered when that has arrived.
+                recorder.offer(sessionId)
+                onInterruptedLeft?.invoke()
+            }
+        }
+
+        override fun over() {
+            launch {
+                isStored?.await()
+                recorder.forget(sessionId)
+            }
+        }
+
+        override fun discard() {
+            launch {
+                backend.discard(sessionId)
+                recorder.forget(sessionId)
+            }
+        }
+    }
+
+    /** The recorder stops and its uploads finish, whatever comes next. */
+    private fun stopRecorder(): Deferred<UploadOutcome> = recorderStop
+        ?: scope.async(start = CoroutineStart.ATOMIC) { withContext(NonCancellable) { recorder.stop() } }.also { recorderStop = it }
+
+    /** The conversation ended in the thread: this phone holds nothing of its recording any more. */
+    private fun forgetRecording() {
+        val sid = sessionId ?: return
+        val stop = stopRecorder()
+        launch {
+            // What has not reached the server stays on the phone, and is sent on.
+            stop.await()
+            recorder.forget(sid)
+        }
+    }
+
+    private fun endLive() {
+        if (!isLive && alone == null) return
+        isLive = false
+        alone = null
+        live?.reset()
+    }
+
+    /** The thread has a newer node: the next turn goes on there, and Text Mode opens it. */
+    private fun liveNode(node: Int) {
+        if (!isLive) return
+        threadParentId = node
+        lastReplyNodeId = null
+        hasRecordedMessage = true
+        onEntrySaved?.invoke()
+    }
+
+    /** How the turn goes on after its live conversation (the web's `useVoiceSession`, `onOver`). */
+    private fun liveOver(outcome: CallOutcome) {
+        if (!isLive || phase != Phase.RECORDING) return
+        isLive = false
+        val how = outcome.how
+        if (how is CallOver.Recording) {
+            threadParentId = outcome.parentId
+            recorder.storeOnly = false
+            alone = how.why
+            if (how.why == CallAlone.FINALIZE) {
+                // Also when nobody pressed Stop: three minutes without a word.
+                beginStopping()
+                cueOn()
+                finalizeRecording(generation)
+            } else {
+                audio.refreshNowPlaying()
+            }
+            return
+        }
+        beginStopping()
+        forgetRecording()
+        audio.switchToPlayback()
+        outcome.node?.let { threadParentId = it }
+        when (how) {
+            is CallOver.Answered -> {
+                val replyId = how.replyId
+                if (replyId == null) {
+                    liveEnded()
+                    return
+                }
+                // As after a recording: the usual reply is on its way.
+                cueOn()
+                turnUserNodeId = how.entryId ?: outcome.node
+                entrySaved()
+                timing.setTurnNode(replyId)
+                timing.mark("llm_node_known")
+                beginReply(replyId, generation)
+            }
+            is CallOver.Refused -> {
+                if (how.entryId != null) entrySaved()
+                liveRefused(how.code, how.message)
+            }
+            is CallOver.Ended -> when (how.reason) {
+                CallEndReason.REFUSED -> liveRefused(how.code, how.message)
+                CallEndReason.QUIET -> {
+                    notices.toast(NOBODY_SPOKE_MESSAGE, 8.0)
+                    liveEnded()
+                }
+                else -> liveEnded()
+            }
+            is CallOver.Recording, CallOver.Left -> liveEnded()
+        }
+    }
+
+    /** Nothing is unanswered: ready again, under what was said last. */
+    private fun liveEnded() {
+        timing.endTurn()
+        gleanAnchor = threadParentId
+        finishQuietly()
+    }
+
+    /** There is no answer to what was said last: said and shown as after a recording. */
+    private fun liveRefused(code: String?, message: String?) {
+        timing.endTurn()
+        gleanAnchor = threadParentId
+        if (ThreadLength.isRefusal(code)) return threadTooLong(VoiceAIBlock.threadTooLong(message))
+        val refusal = SpokenRefusal.fromCode(code)
+        if (refusal == SpokenRefusal.AI_USAGE) {
+            aiBlock = VoiceAIBlock(VoiceAIBlock.Scope.THREAD)
+        } else {
+            (message ?: refusal?.text)?.let { notices.toast(it, 8.0) }
+        }
+        if (refusal == SpokenRefusal.USAGE_LIMIT) notices.spendCapped()
+        if (refusal == SpokenRefusal.APPROVAL_WAITING) launch { refreshApprovals(openDialog = true) }
+        if (refusal != null) refused(refusal) else finishQuietly()
+    }
+
+    /** "Mute" beside Stop: a live conversation's, or the pause of a recording that is on its own. */
+    fun mute(on: Boolean) {
+        if (phase != Phase.RECORDING || isStopping) return
+        val live = live
+        if (live != null && live.hasMicrophone) {
+            live.mute(on)
+            // What was said before it is sent now, as at the pause of an ordinary recording.
+            if (on) recorder.cut()
+            audio.refreshNowPlaying()
+        } else if (on) {
+            pauseRecording()
+        } else {
+            resumeRecording()
         }
     }
 
     /** `streaming/init` refused (no session exists and the microphone never opened). */
-    private suspend fun startRefused(error: Throwable, parentId: Int?, gen: Int) {
+    private suspend fun startRefused(error: Throwable, parentId: Int?, usage: String, gen: Int) {
         val block = VoiceAIBlock.from(error, if (threadParentId == null) VoiceAIBlock.Scope.ACCOUNT else VoiceAIBlock.Scope.THREAD)
         when {
             (error as? ApiError)?.isSpendCap == true -> {
@@ -776,20 +1039,32 @@ class VoiceTurnController(
                 audio.refreshNowPlaying()
                 speakThenDeactivate(SpokenRefusal.APPROVAL_WAITING)
             }
-            else -> failStart(START_FAILED_MESSAGE, error)
+            else -> {
+                // The microphone was on already: what was said is not lost with a server that can't be reached.
+                val said = if (UnopenedRecordings.isRefusal(error)) null else live?.takeKept()
+                val isKept = said != null && onLeftUnopened?.invoke(said, parentId, usage) == true
+                failStart(
+                    START_FAILED_MESSAGE, error,
+                    kept = when {
+                        !isKept -> null
+                        (error as? ApiError)?.status == 401 -> SAID_WHILE_SIGNED_OUT_MESSAGE
+                        else -> SAID_IS_KEPT_MESSAGE
+                    },
+                )
+            }
         }
     }
 
-    /** [error]: what the request for the recording got. That Loore can't be reached is said aloud (#1032), as a refusal is (#651). */
-    private fun failStart(message: String, error: Throwable? = null) {
+    /** [kept]: what was said until now waits on the phone, in the words that say so. [error]: what the request for the recording got. That Loore can't be reached is said aloud (#1032), as a refusal is (#651). */
+    private fun failStart(message: String, error: Throwable? = null, kept: String? = null) {
         val refusal = error as? ApiError
-        notices.toast(refusal?.userMessage(message) ?: message, 8.0)
+        notices.toast(kept ?: refusal?.userMessage(message) ?: message, 8.0)
         val said = refusal?.isNotReached == true
         if (!said) audio.deactivate()
         state = State.IDLE
         flagError()
         audio.refreshNowPlaying()
-        if (said) speakThenDeactivate(SpokenRefusal.NOT_REACHED)
+        if (said) speakThenDeactivate(if (kept != null) SpokenRefusal.NOT_REACHED_KEPT else SpokenRefusal.NOT_REACHED)
     }
 
     /** Pause (lock screen or on-screen): the segment so far is flushed and uploaded. */
@@ -912,8 +1187,9 @@ class VoiceTurnController(
         tickJob = launch {
             var lastWhole = -1
             while (isActive && gen == generation && (state == State.RECORDING || state == State.STARTING)) {
-                elapsed = recorder.elapsed
-                if (!untranscribedSaid && elapsed >= timings.untranscribed) {
+                // What Loore has answered is no part of this recording any more.
+                elapsed = max(0.0, recorder.elapsed - answeredSeconds)
+                if (!isLive && !untranscribedSaid && elapsed >= timings.untranscribed) {
                     // Past two hours of audio the server keeps the rest without its
                     // text (#736): said when it begins, with the 59-minute warning's
                     // chime and a notification (A.249), since a recording this long
@@ -925,7 +1201,7 @@ class VoiceTurnController(
                     audio.playLongRecordingWarning()
                     notices.lastingToast(RecordingLimits.TOO_LONG_MESSAGE)
                     notices.notify(LocalNotice.TEXT_ENDED)
-                } else if (!longRecordingWarned && elapsed >= timings.longRecording) {
+                } else if (!isLive && !longRecordingWarned && elapsed >= timings.longRecording) {
                     longRecordingWarned = true
                     audio.playLongRecordingWarning()
                     notices.toast(RecordingLimits.LONG_RECORDING_WARNING, 10.0)
@@ -945,25 +1221,59 @@ class VoiceTurnController(
 
     /** Stop tap, lock-screen "next" while recording, or the debug file's end (web `handleStop`). */
     fun stop() {
+        if (state == State.STARTING && isLive) {
+            // The microphone has heard everything since the press on Record.
+            if (isStopping) return
+            mutate { it.copy(isStopWaiting = true) }
+            live?.stopEarly()
+            audio.refreshNowPlaying()
+            return
+        }
+        if (state == State.STOPPING && isLive && live?.isSayingLast == true) {
+            // Once more: Loore is to be silent.
+            live?.stop()
+            return
+        }
+        if (state != State.RECORDING || sessionId == null) return
+        beginStopping()
+        // A live conversation sends what has no answer yet, and says how it goes on ([liveOver]).
+        if (isLive && live?.stop() == true) {
+            // Not over Loore's voice, when it had just begun and says its answer to the end.
+            if (state == State.STOPPING && live?.isSayingLast != true) cueOn()
+            return
+        }
+        // The cue first, so audio never stops between the mic and the reply.
+        cueOn()
+        finalizeRecording(generation)
+    }
+
+    private fun beginStopping() {
         if (state != State.RECORDING) return
-        val sid = sessionId ?: return
-        val gen = generation
         timing.startTurn()
         state = State.STOPPING
         endInterruption()
-        // The cue first, so audio never stops between the mic and the reply.
         cueUsed = 0.0
-        cueOn()
         audio.refreshNowPlaying()
         tickJob?.cancel()
+    }
+
+    private fun finalizeRecording(gen: Int) {
+        val sid = sessionId ?: return
+        // Its last chunks are transcribed with the rest.
+        recorder.storeOnly = false
+        val stop = stopRecorder()
+        // The microphone that the conversation had left to the recording closes with the
+        // press on Stop, not once everything is sent.
+        if (alone != null) live?.reset()
+        val afterLive = wasLive
         val parentId = threadParentId
         val model = model()
         val entry = entry
         // Not the turn's own job: Stop sends the recording also when Voice is left
         // meanwhile, or the next one begins. It runs even when the turn is left
-        // before it has begun, since the recorder must stop.
+        // before it has begun.
         scope.launch(start = CoroutineStart.ATOMIC) {
-            val sent = send(sid, gen, parentId, model, entry)
+            val sent = send(stop, sid, gen, parentId, model, entry, afterLive)
             if (gen != generation) {
                 // Only what went wrong is still said, without the sound: the next recording may run.
                 when (sent) {
@@ -1008,17 +1318,24 @@ class VoiceTurnController(
         data class Stopped(val words: String) : Sent
     }
 
-    /** Sends the rest of a stopped recording and finalizes it. One that is not finalized is let go: Voice offers it again. */
-    private suspend fun send(sid: String, gen: Int, parentId: Int?, model: String?, entry: String?): Sent {
-        val outcome = recorder.stop()
+    /**
+     * Sends the rest of a stopped recording and finalizes it. One that is not finalized is let go: Voice offers it again.
+     * [afterLive]: Stop may have been answered though that answer never came here. The server has ended the recording
+     * then, and its status, asked for afterwards, names the reply.
+     */
+    private suspend fun send(
+        stop: Deferred<UploadOutcome>, sid: String, gen: Int, parentId: Int?, model: String?, entry: String?, afterLive: Boolean,
+    ): Sent {
+        val outcome = stop.await()
         if (gen == generation) {
             // Not once the turn was left: that would reactivate the audio (M11).
             audio.switchToPlayback()
-            elapsed = recorder.elapsed
+            elapsed = max(0.0, recorder.elapsed - answeredSeconds)
         }
+        val isAnswered = afterLive && outcome.isOver
         val sent = when {
             outcome.gone -> Sent.Nothing
-            outcome.elsewhere != null -> Sent.Stopped(outcome.elsewhere)
+            outcome.elsewhere != null && !isAnswered -> Sent.Stopped(outcome.elsewhere)
             outcome.fatalMessage != null -> Sent.Kept(outcome.fatalMessage)
             outcome.produced == 0 && outcome.prior == 0 -> {
                 backend.discard(sid)
@@ -1026,13 +1343,14 @@ class VoiceTurnController(
                 return Sent.Nothing
             }
             // Finalizing now would leave those chunks out of the transcript (B1).
-            outcome.failed.isNotEmpty() -> outcome.refusal?.let { Sent.Stopped(it) } ?: Sent.Kept(MISSING_CHUNKS_MESSAGE)
+            outcome.failed.isNotEmpty() && !isAnswered -> outcome.refusal?.let { Sent.Stopped(it) } ?: Sent.Kept(MISSING_CHUNKS_MESSAGE)
             else -> {
                 val error = attempt { backend.finalize(sid, outcome.totalForFinalize, parentId, model, entry) }.exceptionOrNull()
                 val words = RecordingDevice.wordsAtStop(error)
                 when {
                     // The second: a retried finalize whose first answer was lost (C §8.1).
                     error == null || error is ApiError && isAlreadyFinalizing(error) -> Sent.Finalized
+                    afterLive && error is ApiError && (error.status == 400 || error.status == 404) -> Sent.Finalized
                     words != null -> Sent.Stopped(words)
                     else -> Sent.Kept(NOT_SENT_MESSAGE)
                 }
@@ -1122,6 +1440,7 @@ class VoiceTurnController(
                 } else {
                     val error = result.exceptionOrNull()
                     if (error is ApiError && error.status == 404) {
+                        if (wasLive && liveAnswerFound(error, sid, gen)) return
                         notFound += 1
                         if (notFound >= 3) {
                             if (gen != generation) return
@@ -1149,9 +1468,38 @@ class VoiceTurnController(
         }
     }
 
+    /** The recording is gone from the server because Stop was answered there: it names the entry and the reply. */
+    private fun liveAnswerFound(error: ApiError, sid: String, gen: Int): Boolean {
+        if (gen != generation) return false
+        return liveAnswer(error.body?.extra?.get("llm_node_id")?.intValue, error.body?.extra?.get("user_node_id")?.intValue, sid)
+    }
+
+    private fun liveAnswer(replyId: Int?, entryId: Int?, sid: String): Boolean {
+        if (replyId == null && entryId == null) return false
+        recorder.forget(sid)
+        turnUserNodeId = entryId
+        entrySaved()
+        if (replyId != null) {
+            timing.setTurnNode(replyId)
+            timing.mark("llm_node_known")
+            beginReply(replyId, generation)
+        } else {
+            notices.toast(SAVED_WITHOUT_REPLY_MESSAGE, 8.0)
+            threadParentId = entryId
+            liveEnded()
+        }
+        return true
+    }
+
     private suspend fun transcriptReady(status: StreamingSessionStatus, sid: String, gen: Int) {
         val text = status.content.trim()
-        if (text.isEmpty()) {
+        // After a live conversation there may be an answer without new words, or an entry that got none.
+        val isAnswered = wasLive && (status.llmNodeId != null || status.userNodeId != null)
+        if (text.isEmpty() && isAnswered && status.warning == null) {
+            liveAnswer(status.llmNodeId, status.userNodeId, sid)
+            return
+        }
+        if (text.isEmpty() && !isAnswered) {
             finishQuietly()
             return
         }
@@ -2164,6 +2512,28 @@ class VoiceTurnController(
         audio.refreshNowPlaying()
     }
 
+    /**
+     * The server has not opened the recording: what was said waits on the phone for one. The
+     * start flow discards the session that may still come. Whether anything is kept.
+     */
+    private fun keepUnopened(): Boolean {
+        if (!isLive || state != State.STARTING) return false
+        val said = live?.takeKept() ?: return false
+        return onLeftUnopened?.invoke(said, threadParentId, usageAtStart) == true
+    }
+
+    /**
+     * The sign-in is over, by the person or by the server (401; also as the answer to the
+     * start, before that has failed here). First what the server has no recording for: the
+     * conversation lets go of it. Whether it is kept, for the account that said it.
+     */
+    fun signedOut(): Boolean {
+        val isKept = keepUnopened()
+        live?.signedOut()
+        tearDown()
+        return isKept
+    }
+
     /** Leaving the Voice screen (the web's unmount cleanup). */
     fun tearDown(): Deferred<RecordingLeft>? {
         conversation += 1
@@ -2180,7 +2550,14 @@ class VoiceTurnController(
         // `sessionId` may still name the last turn's session, and a new session
         // created meanwhile is discarded by the start flow. Returned: the left
         // recording, which a Logout waits for (#768).
-        val left = if (state == State.RECORDING || state == State.STARTING) {
+        liveLeft = null
+        keepUnopened()
+        if (isLive) {
+            // It ends the recording, and the server says whether something of it is left to offer.
+            isLeaving = true
+            endLive()
+        }
+        val left = liveLeft ?: if (state == State.RECORDING || state == State.STARTING) {
             recorder.leave(discard = { backend.discard(it) })
         } else {
             null
@@ -2447,6 +2824,10 @@ class VoiceTurnController(
         private const val ANNOUNCEMENT_POLL_MS = 50L
 
         const val START_FAILED_MESSAGE = "Could not start recording. Please try again."
+
+        /** In its place when the microphone had heard something before the start failed. */
+        const val SAID_IS_KEPT_MESSAGE = "Loore can't be reached right now. What you said is kept and will be sent later."
+        const val SAID_WHILE_SIGNED_OUT_MESSAGE = "You're signed out. What you said is kept and is offered when you sign in again."
         const val MICROPHONE_FAILED_MESSAGE =
             "The microphone could not start. Close other apps using it (calls, voice memos) and try again."
         const val OTHER_FORMAT_MESSAGE = "This recording was started in a browser that records in another format, " +
@@ -2461,6 +2842,12 @@ class VoiceTurnController(
         const val GIVEN_BACK_MESSAGE =
             "Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it."
         const val GLEAN_FAILED_MESSAGE = "Could not start the glean."
+
+        /** A live conversation ended by itself (the web's words). */
+        const val NOBODY_SPOKE_MESSAGE = "Loore stopped listening because nobody had spoken for three minutes."
+
+        /** Stop of a live conversation was refused, and that answer never came here (the web's words). */
+        const val SAVED_WITHOUT_REPLY_MESSAGE = "What you said is saved, but Loore didn't answer it."
 
         /** "Continue recording" could not claim the session (#388) and the server gave no reason (no connection). */
         const val CLAIM_FAILED_MESSAGE = VoiceRecorder.CLAIM_FAILED_MESSAGE

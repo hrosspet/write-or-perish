@@ -11,10 +11,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import kotlinx.coroutines.CoroutineScope
-import org.loore.core.audio.Coalescer
 import org.loore.core.audio.RecordingNotes
-import org.loore.core.call.CallCard
 import org.loore.core.call.CallPhone
 import org.loore.core.call.CallPlace
 import org.loore.core.call.CallSound
@@ -22,24 +19,20 @@ import org.loore.core.call.CallTaken
 import org.loore.core.call.CallTimer
 import org.loore.core.call.FileCallSound
 import org.loore.core.call.PhoneCallSound
-import org.loore.core.state.DevicePrefs
 import java.io.File
 
 /**
- * What a call takes of the phone and gives back at its end: the sound (mode,
- * focus, place), the screen at the ear, the processor, the notification. On the
- * main thread. Between calls nothing of it is in use, so that an ordinary
- * recording finds the phone as it always did (`AudioRouting`).
+ * What a live conversation takes of the phone and gives back at its end: the sound
+ * (mode, focus, place), the screen at the ear, the processor. On the main thread.
+ * Otherwise nothing of it is in use, so that an ordinary recording finds the phone
+ * as it always did (`AudioRouting`).
  *
  * [debugFolder]: debug builds, files instead of the microphone and the player.
  */
 class AndroidCallPhone(
     context: Context,
     private val time: MainCallTime,
-    scope: CoroutineScope,
-    private val prefs: DevicePrefs,
     private val notes: RecordingNotes,
-    private val beginNotes: (String) -> Unit,
     private val debugFolder: File?,
 ) : CallPhone {
     private val context = context.applicationContext
@@ -47,23 +40,6 @@ class AndroidCallPhone(
     private val power = context.getSystemService(PowerManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
-
-    // The permissions: asked by the call's screen, which has the Activity.
-
-    /** Null while no screen can ask. */
-    var permissions: CallPermissions? = null
-
-    override val isMicrophoneAllowed: Boolean
-        get() = debugFolder != null || CallPermissions.missing(context).isEmpty()
-
-    override fun askForMicrophone(done: (Boolean) -> Unit) {
-        val ask = permissions ?: return done(CallPermissions.hasMicrophone(context))
-        ask.ask { done(CallPermissions.hasMicrophone(context)) }
-    }
-
-    override var isExplained: Boolean
-        get() = prefs.bool(EXPLAINED) ?: false
-        set(value) = prefs.setBool(EXPLAINED, value)
 
     // The sound
 
@@ -105,7 +81,6 @@ class AndroidCallPhone(
 
     override fun open() {
         if (isOpen) return
-        beginNotes("call")
         takeSound()
         isOpen = true
         taken.reset()
@@ -265,29 +240,7 @@ class AndroidCallPhone(
         if (!on && dark.isHeld) dark.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
     }
 
-    // The notification
-
-    private var shown: CallCard? = null
-    private val updates = Coalescer<CallCard>(scope) { CallService.update(this.context, it) }
-
-    override fun show(card: CallCard?) {
-        if (card == shown) return
-        val isNew = shown == null
-        shown = card
-        when {
-            card == null -> {
-                updates.reset()
-                CallService.stop()
-            }
-            isNew -> CallService.start(context, card)
-            else -> updates.offer(card)
-        }
-    }
-
     companion object {
-        /** Kept on the phone, also after a sign-out (the web's `loore_call_explained`). */
-        private const val EXPLAINED = "loore_call_explained"
-
         /** INTRODUCED HEURISTIC: Bluetooth needs one to three seconds. */
         private const val HEADSET_CONNECTS_MS = 4000.0
 
