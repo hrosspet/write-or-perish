@@ -156,6 +156,10 @@ final class APIClient: @unchecked Sendable {
         handler?(event)
     }
 
+    /// For the live call (`APIClient+Call.swift`): it reads the answer itself
+    /// instead of throwing on a bad status, and still raises the same events.
+    func emitEvent(_ event: APIEvent) { emit(event) }
+
     // MARK: Building requests
 
     /// The `URLRequest` for `request`, with the app's standard headers.

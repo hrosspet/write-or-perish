@@ -118,6 +118,8 @@ enum AppRoute: Hashable, Sendable {
             return .home
         case ("voice", 1):
             return .voice(parentId: int("parent"), resumeLLMId: int("resume"), glean: query["glean"] == "1")
+        // The live call once had a page of its own, on the web only.
+        case ("call", 1): return .voice(parentId: int("node"), resumeLLMId: nil)
         case ("textmode", 1): return .textMode(glean: query["glean"] == "1")
         case ("log", 1), ("feed", 1): return .log
         case ("profile", 1), ("dashboard", 1): return .profile

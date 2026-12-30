@@ -83,6 +83,7 @@ private struct PageTopNotices: View {
 /// that never push (admin, waitlist, web pages open as sheets).
 struct RouteDestination: View {
     let route: AppRoute
+    @Environment(AppState.self) private var app
 
     var body: some View {
         switch route {

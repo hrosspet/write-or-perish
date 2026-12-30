@@ -11,6 +11,7 @@ final class FakeVoiceBackend: VoiceBackend {
         StreamingInitResponse(sessionId: "sid-1", draftId: 7, sseURL: nil))
     var finalizeError: Error?
     var statuses: [StreamingSessionStatus] = []
+    var statusError: Error?
     var llmStatuses: [Int: [LLMStatus]] = [:]
     var ttsTrigger: [Int: TTSTriggerOutcome] = [:]
     var ttsTriggerError: [Int: Error] = [:]
@@ -51,6 +52,7 @@ final class FakeVoiceBackend: VoiceBackend {
 
     func sessionStatus(sessionId: String) async throws -> StreamingSessionStatus {
         log.append("status")
+        if let statusError { throw statusError }
         return statuses.count > 1 ? statuses.removeFirst() : statuses[0]
     }
 
@@ -155,6 +157,16 @@ final class FakeVoiceBackend: VoiceBackend {
 }
 
 @MainActor
+final class FakeAlong: CallAlong {
+    let sessionId: String
+    init(sessionId: String) { self.sessionId = sessionId }
+    func next() -> CallLater<Int> { CallLater(0) }
+    func stop() -> CallLater<Bool> { CallLater(true) }
+    func saved() -> CallLater<Bool> { CallLater(true) }
+    func discard() {}
+}
+
+@MainActor
 final class FakeRecorder: VoiceRecording {
     var elapsed: Double = 0
     var onSourceEnded: (() -> Void)?
@@ -190,13 +202,41 @@ final class FakeRecorder: VoiceRecording {
         calls.append("release from \(firstChunkIndex)")
         holding = false
     }
+    // Along with a live conversation (`VoiceLiveTests`).
+    private(set) var along: CallAlong?
+    var ranAlong: Bool { along != nil }
+    var isStoppedAlong = false
+    var onDiscard: ((String) -> Void)?
+    func startAlong(sessionId: String, uploadURL: URL, source: PCMSource) throws {
+        calls.append("start \(sessionId) along")
+        if let startError { throw startError }
+        elapsed = 3
+        running = sessionId
+        along = FakeAlong(sessionId: sessionId)
+        microphone = source
+    }
+    private var microphone: PCMSource?
+    func goOn() { calls.append("goOn"); isStoppedAlong = false }
+    func over() {
+        calls.append("over")
+        running = nil
+        along = nil
+        isStoppedAlong = false
+    }
+    func mute(_ on: Bool) { calls.append("mute \(on)") }
+    func flush() { calls.append("flush") }
+
     var resumeError: Error?
     func pause() { calls.append("pause") }
     func resume() throws {
         calls.append("resume")
         if let resumeError { throw resumeError }
+        try microphone?.resume()
     }
-    func interrupt() { calls.append("interrupt") }
+    func interrupt() {
+        calls.append("interrupt")
+        microphone?.pause()
+    }
     /// Seconds `stop()` takes (the last uploads).
     var stopDelay: Double = 0
     func stop() async -> ChunkUploader.Outcome {
@@ -308,8 +348,9 @@ final class FakeAudio: VoiceAudio {
     var holdSpeech = false
     private var speechWaiter: CheckedContinuation<Void, Never>?
     var isSpeaking: Bool { speechWaiter != nil }
-    func speak(_ refusal: SpokenRefusal) async {
-        events.append("speak: \(refusal.text)")
+    func speak(_ refusal: SpokenRefusal) async { await say(refusal.text) }
+    func say(_ sentence: String) async {
+        events.append("speak: \(sentence)")
         guard holdSpeech else { return }
         // Like SentenceSpeaker: a new sentence ends the one being said.
         finishSpeech()
@@ -760,6 +801,23 @@ final class VoiceTurnTests: XCTestCase {
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertFalse(audio.events.contains("category.playback"))
         XCTAssertFalse(backend.log.contains { $0.hasPrefix("finalize") })
+    }
+
+    // Left during Stop, opened again and recording before the last uploads are through:
+    // the late end of the first turn changes nothing of the second.
+    func testTheEndOfALeftStopLeavesTheNextRecordingAlone() async throws {
+        recorder.stopDelay = 0.3
+        await recordAndStop()
+        turn.tearDown()
+        turn.start()
+        await wait("recording again") { turn.state == .recording }
+        let events = audio.events
+        let requests = backend.log
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertFalse(turn.hasError)
+        XCTAssertEqual(audio.events, events, "neither the session nor a sound")
+        XCTAssertEqual(backend.log, requests, "neither a finalize nor a discard")
     }
 
     // M10: returning to the Voice screen must not apply its route parameters again.

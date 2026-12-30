@@ -48,6 +48,8 @@ enum LooreColor {
     static let textPrimary = Color(textPrimaryUI)
     static let textSecondary = Color(textSecondaryUI)
     static let textMuted = Color(textMutedUI)
+    /// What Loore never said of an answer that was spoken over (web `--text-never-said`).
+    static let textNeverSaid = Color(UIColor.looreDynamic(dark: 0x938A7C, light: 0x655D50))
 
     /// Amber: active items, primary outline buttons, links, error lines.
     static let accent = Color(accentUI)

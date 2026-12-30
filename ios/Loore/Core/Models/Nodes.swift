@@ -263,6 +263,8 @@ struct NewsWindow: Decodable, Hashable, Sendable {
 struct NodeDetail: Decodable, Identifiable, Sendable {
     var id: Int
     var content: String
+    /// The person spoke over this answer: what was said, and the rest.
+    var interrupted: InterruptedAnswer?
     var nodeType: NodeType
     var createdAt: Date?
     var updatedAt: Date?
@@ -327,7 +329,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
     var threadLengthMessage: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, content, permalink, user, origin, ancestors, children
+        case id, content, interrupted, permalink, user, origin, ancestors, children
         case pendingApprovals = "pending_approvals"
         case threadLength = "thread_length"
         case threadLengthMessage = "thread_length_message"
@@ -364,6 +366,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         content = c.tolerant(.content, default: "")
+        interrupted = c.tolerant(.interrupted)
         nodeType = c.tolerant(.nodeType, default: .user)
         createdAt = c.tolerant(.createdAt)
         updatedAt = c.tolerant(.updatedAt)
@@ -418,6 +421,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
     /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
     var byLoore = false
     var content: String?
+    var interrupted: InterruptedAnswer?
     var preview: String?
     var nodeType: NodeType
     /// ALL child rows, including deleted and private ones.
@@ -432,7 +436,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
     var systemPrompt: SystemPromptFields
 
     enum CodingKeys: String, CodingKey {
-        case id, deleted, username, content, preview
+        case id, deleted, username, content, interrupted, preview
         case deletedAt = "deleted_at"
         case llmModel = "llm_model"
         case byLoore = "by_loore"
@@ -455,6 +459,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
         llmModel = c.tolerant(.llmModel)
         byLoore = c.tolerant(.byLoore, default: false)
         content = c.tolerant(.content)
+        interrupted = c.tolerant(.interrupted)
         preview = c.tolerant(.preview)
         nodeType = c.tolerant(.nodeType, default: .user)
         childCount = c.tolerant(.childCount, default: 0)
@@ -477,6 +482,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
     var inaccessible: Bool
     var deletedAt: Date?
     var content: String?
+    var interrupted: InterruptedAnswer?
     var nodeType: NodeType
     /// Visible children.
     var childCount: Int
@@ -500,7 +506,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
     var systemPrompt: SystemPromptFields
 
     enum CodingKeys: String, CodingKey {
-        case id, deleted, inaccessible, content, username, origin, children
+        case id, deleted, inaccessible, content, interrupted, username, origin, children
         case deletedAt = "deleted_at"
         case nodeType = "node_type"
         case childCount = "child_count"
@@ -524,6 +530,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
         inaccessible = c.tolerant(.inaccessible, default: false)
         deletedAt = c.tolerant(.deletedAt)
         content = c.tolerant(.content)
+        interrupted = c.tolerant(.interrupted)
         nodeType = c.tolerant(.nodeType, default: .user)
         childCount = c.tolerant(.childCount, default: 0)
         createdAt = c.tolerant(.createdAt)
@@ -678,6 +685,7 @@ struct ResolvedQuotes: Decodable, Sendable {
         var id: Int
         var deleted: Bool
         var content: String?
+        var interrupted: InterruptedAnswer?
         var username: String?
         var userId: Int?
         var createdAt: Date?
@@ -685,7 +693,7 @@ struct ResolvedQuotes: Decodable, Sendable {
         var aiUsage: AIUsage?
 
         enum CodingKeys: String, CodingKey {
-            case id, deleted, content, username
+            case id, deleted, content, interrupted, username
             case userId = "user_id"
             case createdAt = "created_at"
             case nodeType = "node_type"
@@ -697,6 +705,7 @@ struct ResolvedQuotes: Decodable, Sendable {
             id = try c.decode(Int.self, forKey: .id)
             deleted = c.tolerant(.deleted, default: false)
             content = c.tolerant(.content)
+            interrupted = c.tolerant(.interrupted)
             username = c.tolerant(.username)
             userId = c.tolerant(.userId)
             createdAt = c.tolerant(.createdAt)

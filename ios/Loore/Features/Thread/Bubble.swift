@@ -64,6 +64,8 @@ enum BubblePreview {
 struct BubbleData: Identifiable, Equatable {
     var id: Int
     var content: String?
+    /// An answer that was spoken over: the card shows what was said; opened, the rest too.
+    var interrupted: InterruptedAnswer?
     var preview: String?
     var threadName: String?
     var deleted = false
@@ -84,20 +86,27 @@ struct BubbleData: Identifiable, Equatable {
     /// under a node others can read).
     var privateReplyNote = false
 
-    var text: String? { (content ?? preview).map(BubblePreview.stripQuoteMarkers) }
+    var text: String? {
+        (content == nil ? preview : interrupted?.saidOnly ?? content).map(BubblePreview.stripQuoteMarkers)
+    }
+    var canExpand: Bool {
+        !isPlaceholder && content != nil
+            && (interrupted != nil || BubblePreview.canExpand(content: content, text: text))
+    }
     var isPlaceholder: Bool { deleted || inaccessible }
 }
 
 extension BubbleData {
     init(_ n: AncestorNode) {
-        self.init(id: n.id, content: n.content, preview: n.preview, deleted: n.deleted,
+        self.init(id: n.id, content: n.content, interrupted: n.interrupted, preview: n.preview, deleted: n.deleted,
                   username: n.username ?? "", llmModel: n.llmModel, byLoore: n.byLoore, createdAt: n.createdAt,
                   childCount: n.childCount, promptKey: n.systemPrompt.promptKey,
                   isPublic: n.privacyLevel == .public)
     }
 
     init(_ n: TreeNode) {
-        self.init(id: n.id, content: n.content, deleted: n.deleted, inaccessible: n.inaccessible,
+        self.init(id: n.id, content: n.content, interrupted: n.interrupted, deleted: n.deleted,
+                  inaccessible: n.inaccessible,
                   username: n.username ?? "", llmModel: n.llmModel, byLoore: n.byLoore, origin: n.origin,
                   createdAt: n.createdAt,
                   childCount: n.childCount, promptKey: n.systemPrompt.promptKey,
@@ -163,6 +172,12 @@ struct BubbleView: View {
                 placeholderLine("[Node deleted]")
             } else if data.inaccessible {
                 placeholderLine("[Node inaccessible]")
+            } else if expanded, let parts = data.interrupted {
+                InterruptedAnswerView(parts: parts, style: .bubble) { part, style in
+                    MarkdownView(markdown: BubblePreview.stripQuoteMarkers(part), style: style)
+                        .readingTextTap(onOpen)
+                }
+                .padding(.bottom, 9.6)
             } else if expanded, let content = data.content {
                 MarkdownView(markdown: BubblePreview.stripQuoteMarkers(content), style: .bubble)
                     .readingTextTap(onOpen)
@@ -258,7 +273,7 @@ struct BubbleView: View {
                 } else if data.hasOriginalAudio {
                     LooreTag(text: "Voice Note")
                 }
-                if BubblePreview.canExpand(content: data.content, text: data.text) {
+                if data.canExpand {
                     Button {
                         withAnimation(LooreMotion.quick) { expanded.toggle() }
                     } label: {

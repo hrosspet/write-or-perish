@@ -76,6 +76,8 @@ final class ChunkQueuePlayer {
     @ObservationIgnored var onPlaybackError: ((String) -> Void)?
     /// Before `play()` starts audio: the owner activates the audio session.
     @ObservationIgnored var willPlay: (() -> Void)?
+    /// False while a live call has the sound: what is loaded then waits, paused.
+    @ObservationIgnored var mayPlay: () -> Bool = { true }
     @ObservationIgnored var cookiesProvider: () -> [HTTPCookie] = { [] }
     @ObservationIgnored var urlResolver: (String) -> URL? = { URL(string: $0) }
 
@@ -233,6 +235,10 @@ final class ChunkQueuePlayer {
 
     func play() {
         guard hasAudio else { return }
+        guard mayPlay() else {
+            onStateChange?()
+            return
+        }
         willPlay?()
         if atEnd && player.items().isEmpty && !generatingTTS {
             seek(to: 0)

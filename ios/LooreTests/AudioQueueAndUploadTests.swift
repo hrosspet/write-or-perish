@@ -913,6 +913,25 @@ final class ChunkUploaderTests: XCTestCase {
 
     private let notFoundBody = #"{"error":"Streaming session not found","code":"session_not_found"}"#
 
+    // Stop in a live conversation ends the recording on the server; a piece that comes
+    // after it is refused. The turn has to know why (VoiceTurnController.finalizeRecording).
+    func testAPieceAfterTheEndOfItsRecording() async throws {
+        uploader.resumePending(account: 7)
+        uploader.transport = { [unowned self] request, file in
+            self.index(of: request, file: file) == 0 ? self.answer(request, 202)
+                : self.answer(request, 400, #"{"error":"Streaming session is not active","code":"session_not_active"}"#)
+        }
+        uploader.open(sessionId: "s35", uploadURL: URL(string: "http://x/c")!)
+        for i in 0..<2 { uploader.enqueue(sessionId: "s35", chunk: chunk(i)) }
+        let outcome = await uploader.settle(sessionId: "s35")
+        XCTAssertTrue(outcome.isEnded)
+        XCTAssertEqual(outcome.failed, [1])
+        XCTAssertNil(outcome.fatalMessage)
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: 7), "kept until somebody knows that nothing is missing")
+        uploader.forget(sessionId: "s35")
+        XCTAssertFalse(uploader.outcome("s35").isEnded)
+    }
+
     // Review of #765: the server has no such recording for the account signed
     // in (it was discarded on the web, or cleaned up). Its pieces leave the
     // phone and no longer count as unsent audio, nothing more is sent into it,
@@ -1422,6 +1441,37 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertEqual(sent, 1)
         XCTAssertEqual(outcome.stored, 1)
         XCTAssertFalse(app.signOutDeletesUnsentAudio)
+    }
+
+    /// A 401 to the start of a recording: what was said since the press on Record is kept and
+    /// said to be, and offered when the same account signs in again.
+    func testA401AtTheStartKeepsWhatWasSaid() async throws {
+        app.audio.didSignIn(account: 5)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let sound = try (0..<40).map { _ in
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            buffer.frameLength = 4800
+            return buffer
+        }
+        let press = RecordPress(parentId: nil, aiUsage: "chat", account: app.audio.unopened.account)
+        XCTAssertTrue(app.audio.unopened.keep(sound, of: press))
+        await app.signOutLocally()
+        XCTAssertEqual(app.toasts.toasts.map(\.message), [UnopenedRecordings.signedOutMessage])
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: 5))
+
+        StubURLProtocol.install { request in
+            request.url?.path.hasSuffix(APIPath.streamingInit) == true
+                ? .json(200, #"{"session_id":"s60","draft_id":5}"#) : .json(200, "{}")
+        }
+        uploader.transport = status(202)
+        try signInAgain()
+        let end = Date().addingTimeInterval(10)
+        while uploader.holdsUnsentAudio(account: 5), Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: 5), "it is on the server")
+
+        // Nothing waits: a sign-out says nothing.
+        await app.signOutLocally()
+        XCTAssertEqual(app.toasts.toasts.count, 0)
     }
 
     func testA401ToWhoAmIAndLeavingTheRestoreQuestionKeepTheAudioToo() async throws {
