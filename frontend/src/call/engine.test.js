@@ -2403,6 +2403,23 @@ describe('the sound is behind', () => {
     expect(c.answer(11, 12)).toEqual([{ type: 'stop', replyId: 12, heard: 0 }]);
   });
 
+  test('nothing gets through at all: a turn that hangs does not hold it up', () => {
+    const c = call({ parentId: 5 });
+    c.say('Good evening.');
+    c.wait(400);
+    expect(c.turns()).toHaveLength(1); // no answer, and no error either
+    c.send('offline');
+    for (let i = 0; i < 9; i += 1) {
+      c.send('sound', { since: 80 });
+      c.wait(2500);
+      c.send('silence', { since: 0 });
+      c.wait(750);
+    }
+    expect(c.count('over')).toBe(0);
+    c.wait(800);
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'slow', parentId: 5 });
+  });
+
   test('so does it when somebody has waited half a minute for the line in all', () => {
     // *exchanges*: how long each answer takes to be on its way, in ms.
     const waits = (each, { isHeard = false } = {}) => {

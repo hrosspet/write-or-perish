@@ -960,7 +960,9 @@ export function createEngine({
     }
 
     // The turn on its way is not waited for: the recording has all of it.
-    if (!speaking() && (behind >= RULES.BEHIND_TOO_FAR_MS || waited >= RULES.WAIT_TOO_LONG_MS)) {
+    const isGone = offlineSince !== null && !starting && now - offlineSince >= RULES.BEHIND_TOO_FAR_MS;
+    if (!speaking() && (behind >= RULES.BEHIND_TOO_FAR_MS || isGone
+      || waited >= RULES.WAIT_TOO_LONG_MS)) {
       goOnRecording('slow');
       return;
     }
