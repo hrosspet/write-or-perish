@@ -200,7 +200,7 @@ class ReplyWaveTest {
         whole = 0..1
         wave.prepare(1)
         assertEquals("then it is read from the beginning", listOf("a", "b", "b"), asked)
-        waiting.last()()
+        waiting[waiting.lastIndex]()
         assertEquals(1, wave.known.value)
     }
 
