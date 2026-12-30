@@ -209,6 +209,7 @@ jobs:
           xcrun simctl shutdown "$small"
           xcrun simctl bootstatus "$larger" -b
           walk whole testWholeConversation light "$larger"
+          walk short testTheRecordingGoesOnAlone light "$larger"
           exit $failed
 
       - name: Keep the pictures
