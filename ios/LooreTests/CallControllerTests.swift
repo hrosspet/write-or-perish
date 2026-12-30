@@ -167,6 +167,8 @@ final class CallControllerTests: XCTestCase {
         var items = 0
         var sent = 0 // frames of sound
         var nodes = 10
+        /// Stop brings Loore's closing turn.
+        var closes = false
         /// What reached the server: path and words.
         var arrived: [(path: String, text: String)] = []
         var starts: [[String: JSONValue]] = []
@@ -191,6 +193,11 @@ final class CallControllerTests: XCTestCase {
             nodes += 2
             var answer: [String: JSONValue] = ["call_id": .string("call\(nodes)"), "entry_id": .from(nodes),
                                                "reply_id": .from(nodes + 1)]
+            if body["final"] != nil { (answer["closing"], answer["aloud"]) = (.bool(closes), .bool(closes)) }
+            if body["final"] != nil, body["text"]?.stringValue?.isEmpty == true {
+                answer["entry_id"] = .null
+                if !closes { answer["reply_id"] = .null }
+            }
             if body["have_secret"] == nil {
                 answer["transcription"] = .object(["value": .string(secret), "url": "wss://example.invalid"])
             }
@@ -332,11 +339,70 @@ final class CallControllerTests: XCTestCase {
         time.pass(2000)
         XCTAssertEqual(networks[0].timesArrived("And my brother?"), 1)
         XCTAssertEqual(overs.count, 1)
-        guard case .answered(let replyId, let entryId)? = overs.first?.how else { return XCTFail("\(overs)") }
-        XCTAssertNotNil(replyId)
+        guard case .answered(_, let entryId, let closing)? = overs.first?.how else { return XCTFail("\(overs)") }
         XCTAssertNotNil(entryId)
+        XCTAssertNil(closing, "the server decides")
         XCTAssertFalse(call.isOn)
         XCTAssertFalse(call.stop(), "there is nothing to stop any more")
+    }
+
+    /// Nothing is unanswered: Loore only closes the conversation, once the server knows how
+    /// far its answer was heard.
+    func testStopWithNothingUnansweredAsksLooreToClose() async throws {
+        try start(in: 7)
+        XCTAssertFalse(call.hasAnswered)
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertTrue(call.hasAnswered)
+        networks[0].closes = true
+        // The second one means silence.
+        XCTAssertTrue(call.stop())
+        time.pass(1100)
+        XCTAssertTrue(call.stop())
+        time.pass(1000)
+        let after = networks[0].arrived.filter { [CallPath.stop, CallPath.turn].contains($0.path) }.suffix(2)
+        XCTAssertEqual(after.map(\.path), [CallPath.stop, CallPath.turn])
+        XCTAssertEqual(after.last?.text, "")
+        XCTAssertEqual(networks[0].timesArrived(to: CallPath.end), 0, "the server has ended it with that")
+        guard case .answered(_, nil, let closing)? = overs.first?.how else { return XCTFail("\(overs)") }
+        XCTAssertEqual(closing, CallClosing(aloud: true, why: .stopped))
+        XCTAssertNotNil(overs.first?.parentId, "it stands under Loore's last answer")
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(call.hasAnswered)
+    }
+
+    /// And nobody waits when that doesn't get through.
+    func testThatDoesNotGetThrough() async throws {
+        try start(in: 7)
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertTrue(call.stop())
+        time.pass(1100)
+        networks[0].isOnline = false
+        XCTAssertTrue(call.stop())
+        time.pass(1500)
+        XCTAssertEqual(overs.count, 0)
+        time.pass(1500)
+        XCTAssertEqual(overs.map(\.how), [.finished(.stopped, message: nil, code: nil)])
+    }
+
+    /// Loore has promised a change: without a connection the recording asks for it.
+    func testAPromiseIsNotDroppedWithoutAConnection() async throws {
+        try start(in: 7)
+        try hear(voice: true, 1500)
+        try hear(voice: false, 1500)
+        let news = try XCTUnwrap(networks.last?.news)
+        news(.event(type: "text", data: #"{"text":"I will prepare that.","at_stop":true}"#))
+        news(.event(type: "part", data: #"{"index":0,"url":"/a.mp3","text":"I will prepare that."}"#))
+        for _ in 0..<50 { await Task.yield() }
+        time.pass(500)
+        XCTAssertTrue(call.stop())
+        time.pass(1100)
+        networks[0].isOnline = false
+        XCTAssertTrue(call.stop())
+        time.pass(5000)
+        XCTAssertEqual(overs.count, 0)
+        time.pass(8000)
+        XCTAssertEqual(overs.map(\.how), [.recording(.finalize)])
+        XCTAssertNotNil(overs.first?.parentId)
     }
 
     /// Stop, as the answer that was waited for begins.
@@ -377,7 +443,9 @@ final class CallControllerTests: XCTestCase {
         call.interruptionBegan()
         XCTAssertFalse(call.letsAnswerEnd)
         XCTAssertTrue(call.stop())
-        XCTAssertEqual(overs.count, 1, "at once: everything was answered")
+        XCTAssertEqual(call.picture?.state, .ending, "at once")
+        time.pass(500)
+        XCTAssertEqual(overs.map(\.how), [.ended(.stopped, entryId: nil, code: nil)], "everything was answered")
         XCTAssertFalse(call.isOn)
     }
 
@@ -852,6 +920,41 @@ final class CallControllerTests: XCTestCase {
         XCTAssertEqual(networks[0].arrived.filter { $0.path == CallPath.turn }.map(\.text),
                        ["I called my sister this morning. And my brother?"])
         XCTAssertEqual(along.cuts, 1, "the recording can let go of it")
+    }
+
+    /// The start may stay open for 20 s. A phone call takes the microphone from the recording,
+    /// too, in that time, and gives it back; if the start is given up meanwhile, the recording
+    /// is paused. A headset that is taken away hands over to the ear, as in a conversation.
+    func testAPhoneCallAndALostHeadsetWhileTheStartIsOpen() throws {
+        isSlow = true
+        audio.place = headset
+        audio.places = [headset, .phone, .speaker]
+        try press()
+        try along.microphone.start()
+        audio.place = .speaker
+        audio.places = [.phone, .speaker]
+        call.routeChanged(.oldDeviceUnavailable, from: onHeadset, to: onSpeaker)
+        XCTAssertEqual(audio.applied, [.phone])
+        XCTAssertTrue(sounds[0].isOn)
+
+        call.interruptionBegan()
+        XCTAssertTrue(call.isHeld)
+        XCTAssertFalse(sounds[0].isOn, "nothing is recorded")
+        time.pass(5000)
+        call.interruptionEnded(shouldResume: true)
+        XCTAssertFalse(call.isHeld)
+        XCTAssertTrue(sounds[0].isOn)
+        XCTAssertEqual(call.phase, .starting)
+
+        call.interruptionBegan()
+        var wasHeld = false
+        call.onOver = { [unowned self] in (wasHeld, overs) = (call.isHeld, overs + [$0]) }
+        time.pass(20_000)
+        XCTAssertEqual(overs.map(\.how), [.recording(.slow)])
+        XCTAssertTrue(wasHeld, "the recording is paused")
+        XCTAssertFalse(sounds[0].isOn)
+        try along.microphone.resume()
+        XCTAssertTrue(sounds[0].isOn, "Resume, as after any phone call")
     }
 
     /// A start that got no answer is asked for once more; not when nobody waits for it, and

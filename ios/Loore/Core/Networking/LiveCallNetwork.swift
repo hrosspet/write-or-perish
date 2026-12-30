@@ -224,6 +224,8 @@ private final class LiveCallSocket: CallSocket {
 
     private var task: URLSessionWebSocketTask?
     private var closed = false
+    private let waiting = OSAllocatedUnfairLock(initialState: 0)
+    var unsent: Int { waiting.withLock { $0 } }
 
     init(session: URLSession, url: String, secret: String) {
         guard let url = URL(string: url) else {
@@ -253,10 +255,15 @@ private final class LiveCallSocket: CallSocket {
         }
     }
 
-    func send(_ message: String) { task?.send(.string(message)) { [weak self] error in
-        guard error != nil else { return }
-        Task { @MainActor in self?.closeNow() }
-    } }
+    func send(_ message: String) {
+        let length = message.utf8.count
+        waiting.withLock { $0 += length }
+        task?.send(.string(message)) { [weak self, waiting] error in
+            waiting.withLock { $0 -= length }
+            guard error != nil else { return }
+            Task { @MainActor in self?.closeNow() }
+        }
+    }
 
     func close() {
         guard !closed else { return }

@@ -44,6 +44,7 @@ final class VoiceLiveTests: XCTestCase {
         }
         func stop() -> Bool { log.append("stop"); return isOn }
         var letsAnswerEnd = false
+        var hasAnswered = false
         func stopEarly() { log.append("stopEarly") }
         func mute(_ on: Bool) { log.append("mute \(on)"); isMuted = on }
         func goOn() -> Bool { log.append("goOn"); isHeld = false; return true }
@@ -54,6 +55,15 @@ final class VoiceLiveTests: XCTestCase {
             isOn = false
             onOver?(CallOutcome(how: how, parentId: parentId, node: node))
             (isHeld, isMuted) = (false, false)
+        }
+
+        /// Stop's answer is Loore's closing turn.
+        func closes(_ replyId: Int, entryId: Int? = nil, after parentId: Int? = nil, aloud: Bool = true,
+                    why: CallEndReason = .stopped) {
+            isOn = false
+            if let entryId { onNode?(entryId) }
+            onOver?(CallOutcome(how: .answered(replyId: replyId, entryId: entryId, closing: .init(aloud: aloud, why: why)),
+                                parentId: parentId, node: entryId ?? parentId, hasAnswered: true))
         }
     }
 
@@ -479,7 +489,24 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(notices.toasts, [], "nobody is alarmed: nothing is lost")
         turn.stop()
         await wait("the reply") { backend.streams[101] != nil }
-        XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=nil"])
+        XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=nil gaveWay"])
+    }
+
+    /// It has no live conversation any more, and the screen says that Loore answers after Stop.
+    func testARecordingThatIsContinuedLater() async throws {
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"old","streaming_status":"completed","content":"more","chunks":[],"llm_node_id":101}
+            """#)]
+        try answered(101)
+        turn.resumeInterrupted(try decode(InterruptedDraft.self, #"""
+            {"id":3,"session_id":"old","parent_id":60,"label":"Voice","content":"","chunk_count":1,
+             "has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}
+            """#))
+        await wait("recording") { turn.state == .recording }
+        turn.stop()
+        await wait("the reply") { backend.streams[101] != nil }
+        XCTAssertEqual(finalized.count, 1)
+        XCTAssertTrue(finalized[0].hasSuffix("gaveWay"))
     }
 
     func testMutedItStaysMuted() async {
@@ -537,6 +564,308 @@ final class VoiceLiveTests: XCTestCase {
         await wait("warned") { audio.events.contains("sound.59") }
     }
 
+    // MARK: Loore's closing turn
+
+    /// The closing reply `id` is being made; `written`: it is.
+    private func closing(_ id: Int, written: String? = nil) throws {
+        let status = written == nil ? "processing" : "completed"
+        backend.llmStatuses[id] = [try decode(LLMStatus.self, """
+            {"node_id":\(id),"status":"\(status)","tts_streaming":false,"warnings":[],"tts_task_status":"pending",
+             "content":"\(written ?? "")"}
+            """)]
+    }
+
+    private func stopAfterAnAnswer() async {
+        await record()
+        live.onNode?(60)
+        live.hasAnswered = true
+        turn.stop()
+    }
+
+    func testAfterAnAnswerStopEndsItAtOnceAndTheClosingWordsAreSaid() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        XCTAssertEqual(turn.phase, .ready, "Record is back with the press")
+        XCTAssertTrue(turn.isNoting)
+        XCTAssertFalse(audio.cueOn, "nobody waits")
+        XCTAssertTrue(turn.hasJustStopped, "the second tap of a double tap on Stop is no Record")
+
+        live.closes(101, entryId: 100, after: 60)
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertTrue(turn.isNoting)
+        XCTAssertEqual(turn.textModeNodeId, 100, "it has no word yet, and may go away")
+        await wait("its sound") { backend.streams[101] != nil }
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":4}"#)
+        await wait("playing") { turn.state == .playing }
+        backend.push(101, "all_complete", #"{"continuation_node_id":null}"#)
+        await wait("said") { !audio.fakeQueue.generatingTTS }
+        XCTAssertTrue(turn.isNoting, "the tools run after the words, in silence")
+        turn.queueFinished()
+        XCTAssertEqual(turn.phase, .playback)
+        backend.llmStatuses[101] = [try decode(LLMStatus.self, #"""
+            {"node_id":101,"status":"processing","tts_streaming":true,"warnings":[],"content":"It is noted."}
+            """#)]
+        await wait("its words") { turn.closingText == "It is noted." }
+        XCTAssertTrue(turn.isNoting)
+        try closing(101, written: "It is noted. **Rest well.**")
+        await wait("written") { !turn.isNoting }
+        XCTAssertEqual(turn.closingText, "It is noted. **Rest well.**")
+        XCTAssertEqual(turn.textModeNodeId, 101)
+        XCTAssertEqual(turn.phase, .playback)
+        XCTAssertEqual(turn.threadParentId, 101)
+        XCTAssertFalse(audio.events.contains("cue.start"))
+        XCTAssertEqual(backend.announcementRequests, [], "nothing is said after them")
+
+        turn.continueConversation()
+        XCTAssertFalse(turn.isClosing)
+        await wait("recording") { turn.state == .recording }
+        XCTAssertTrue(live.log.contains("press 101"))
+    }
+
+    func testClosingWordsThatAreNotToBeSaid() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60, aloud: false)
+        try closing(101, written: "It is noted.")
+        await wait("written") { turn.closingText != nil }
+        XCTAssertEqual(turn.state, .idle)
+        XCTAssertEqual(turn.phase, .ready, "its words stand above Record")
+        XCTAssertNil(backend.streams[101])
+        XCTAssertFalse(backend.log.contains { $0.hasPrefix("tts") })
+        turn.start()
+        XCTAssertNil(turn.closingText)
+        await wait("recording") { turn.state == .recording }
+        XCTAssertTrue(live.log.contains("press 101"))
+    }
+
+    /// Nothing to add: the server takes its node away.
+    func testAClosingTurnWithNothingToSay() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60)
+        backend.llmStatusError = APIError.server(status: 404, body: nil)
+        await wait("over") { turn.state == .idle }
+        XCTAssertFalse(turn.isClosing)
+        XCTAssertEqual(turn.threadParentId, 60)
+        XCTAssertEqual(turn.textModeNodeId, 60)
+        XCTAssertEqual(notices.toasts, [])
+        XCTAssertFalse(turn.hasError)
+        XCTAssertFalse(audio.events.contains("sound.error"))
+    }
+
+    func testAClosingTurnThatFailsIsNotSaid() async throws {
+        backend.llmStatuses[101] = [try decode(LLMStatus.self, #"""
+            {"node_id":101,"status":"failed","error":"No answer.","tts_streaming":false,"warnings":[]}
+            """#)]
+        await stopAfterAnAnswer()
+        live.closes(101, entryId: 100, after: 60)
+        await wait("over") { turn.state == .idle }
+        XCTAssertEqual(turn.threadParentId, 100, "the entry has everything")
+        XCTAssertEqual(notices.toasts, [])
+        XCTAssertFalse(turn.hasError)
+        XCTAssertFalse(audio.events.contains("sound.error"))
+    }
+
+    func testClosingWordsWithoutTheirVoiceAreShown() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60)
+        await wait("its sound") { backend.streams[101] != nil }
+        backend.push(101, "error", #"{"error":"no voice"}"#)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(turn.isNoting)
+        try closing(101, written: "It is noted.")
+        await wait("written") { turn.closingText == "It is noted." }
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertFalse(audio.events.contains("sound.error"))
+    }
+
+    func testRecordBeforeTheClosingWordsKeepsThemSilent() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60)
+        await wait("its sound") { backend.streams[101] != nil }
+        turn.start()
+        XCTAssertFalse(turn.isClosing)
+        await wait("recording") { turn.state == .recording }
+        XCTAssertTrue(live.log.contains("press 101"), "they stand in the thread above what is said now")
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":4}"#)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(turn.state, .recording)
+    }
+
+    /// Until the server has the end of the conversation there is no Record: nothing could be
+    /// recorded, and a press that is only remembered would lose what is said with it.
+    func testRecordIsThereWhenItCanRecord() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        XCTAssertTrue(turn.isHandingOver)
+        let presses = live.log.filter { $0.hasPrefix("press") }.count
+        turn.start()
+        XCTAssertEqual(live.log.filter { $0.hasPrefix("press") }.count, presses)
+        live.closes(101, after: 60)
+        XCTAssertFalse(turn.isHandingOver)
+        XCTAssertEqual(turn.phase, .ready)
+
+        // The recording supplies the words: cancelled, or its transcription fails.
+        for fails in [false, true] {
+            backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+                {"session_id":"sid-1","streaming_status":"finalizing","content":"","chunks":[]}
+                """#)]
+            turn.cancelProcessing()
+            await stopAfterAnAnswer()
+            live.over(.recording(.finalize), parentId: 60, node: 60)
+            await wait("transcribed") { turn.state == .transcribing }
+            XCTAssertTrue(turn.isHandingOver)
+            if fails {
+                backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+                    {"session_id":"sid-1","streaming_status":"failed","content":"","chunks":[]}
+                    """#)]
+                await wait("said") { !notices.toasts.isEmpty }
+            } else {
+                turn.cancelProcessing()
+            }
+            XCTAssertEqual(turn.state, .idle)
+            XCTAssertFalse(turn.isHandingOver)
+            XCTAssertFalse(turn.isNoting)
+        }
+    }
+
+    /// The first words arrive between the tap on Record and its being carried out.
+    func testRecordInTheMomentTheClosingWordsBegin() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60)
+        await wait("its sound") { backend.streams[101] != nil }
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":4}"#)
+        await wait("playing") { turn.state == .playing }
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertTrue(live.log.contains("press 101"))
+        XCTAssertFalse(turn.isClosing)
+    }
+
+    func testTheServerDecidesWhetherItIsTheClosingTurn() async throws {
+        try answered(101)
+        await stopAfterAnAnswer()
+        live.over(.answered(replyId: 101, entryId: 100), node: 101)
+        XCTAssertEqual(turn.phase, .processing, "asked only to listen: this reply is waited for")
+        XCTAssertFalse(turn.isClosing)
+        XCTAssertTrue(audio.cueOn)
+
+        turn.cancelProcessing()
+        try closing(102)
+        live.hasAnswered = false
+        await record()
+        turn.stop()
+        XCTAssertEqual(turn.phase, .recording, "Stopping")
+        live.closes(102, after: 101)
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertFalse(audio.cueOn)
+    }
+
+    func testWithTheScreenLockedTheCueKeepsTheAppRunning() async throws {
+        try closing(101)
+        var isActive = false
+        turn.appIsActive = { isActive }
+        await stopAfterAnAnswer()
+        XCTAssertTrue(audio.cueOn)
+        live.closes(101, after: 60)
+        XCTAssertTrue(audio.cueOn)
+        isActive = true
+        turn.appDidBecomeActive()
+        XCTAssertFalse(audio.cueOn)
+        isActive = false
+        turn.appDidEnterBackground()
+        XCTAssertTrue(audio.cueOn)
+
+        // The phone is locked between two sentences.
+        isActive = true
+        turn.appDidBecomeActive()
+        await wait("its sound") { backend.streams[101] != nil }
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":4}"#)
+        await wait("playing") { turn.state == .playing }
+        audio.fakeQueue.waitingForChunks = true
+        turn.queueDrained()
+        XCTAssertFalse(audio.cueOn)
+        isActive = false
+        turn.appDidEnterBackground()
+        XCTAssertTrue(audio.cueOn)
+    }
+
+    func testWithTheScreenLockedNothingSoundsForWordsThatAreNotSaid() async throws {
+        try closing(101)
+        turn.appIsActive = { false }
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60, aloud: false)
+        XCTAssertFalse(audio.cueOn)
+        turn.appDidEnterBackground()
+        XCTAssertFalse(audio.cueOn)
+    }
+
+    /// What was said last is only in the recording, and the same holds for its reply.
+    func testTheClosingTurnAfterARecordingThatHadToAnswer() async throws {
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"sid-1","streaming_status":"completed","content":"hello","chunks":[],
+             "user_node_id":100,"llm_node_id":101,"closing":true,"aloud":true,"warning":"A sound was kept."}
+            """#)]
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.over(.recording(.finalize), parentId: 60, node: 60)
+        XCTAssertEqual(turn.phase, .ready)
+        await wait("its sound") { backend.streams[101] != nil }
+        XCTAssertTrue(turn.isNoting)
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertFalse(audio.events.contains("cue.start"))
+        XCTAssertEqual(turn.threadParentId, 101)
+        XCTAssertEqual(notices.toasts, ["A sound was kept."])
+    }
+
+    /// The recording supplied the end, nothing new was in it, and Loore's last answer had not
+    /// begun to sound: that one is heard now, as a usual reply.
+    func testAnAnswerThatWasNeverHeardComesAfterAll() async throws {
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"sid-1","streaming_status":"completed","content":"","chunks":[],
+             "user_node_id":90,"llm_node_id":101}
+            """#)]
+        try answered(101)
+        await stopAfterAnAnswer()
+        live.over(.recording(.finalize), parentId: 60, node: 95)
+        await wait("the reply") { backend.streams[101] != nil }
+        XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=nil"], "the last answer that was heard")
+        XCTAssertFalse(turn.isClosing)
+        XCTAssertEqual(turn.phase, .processing)
+        XCTAssertTrue(audio.cueOn)
+    }
+
+    /// A change waits in the thread: its dialog, and nothing is said.
+    func testAClosingTurnLeftOutForAChangeThatWaits() async {
+        await stopAfterAnAnswer()
+        live.over(.ended(.stopped, entryId: nil, code: "approval_pending"), node: 60)
+        XCTAssertEqual(turn.state, .idle)
+        await wait("asked for") { backend.approvalRequests == [60] }
+        XCTAssertEqual(notices.toasts, [])
+    }
+
+    /// It was left out (the usage limit), or had nothing to say: no error, and no usual reply.
+    func testAClosingTurnThatNeverWas() async throws {
+        await stopAfterAnAnswer()
+        live.over(.ended(.stopped, entryId: 100, code: "usage_limit"), node: 100)
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertFalse(turn.isClosing)
+
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"sid-1","streaming_status":"completed","content":"hello","chunks":[],
+             "user_node_id":110,"closing":true}
+            """#)]
+        await stopAfterAnAnswer()
+        live.over(.recording(.finalize), parentId: 100, node: 100)
+        await wait("over") { turn.state == .idle }
+        XCTAssertFalse(backend.log.contains("legacy"))
+        XCTAssertEqual(notices.toasts, [])
+        XCTAssertEqual(turn.threadParentId, 110)
+    }
+
     // MARK: It ends by itself, and leaving
 
     func testNobodySpoke() async {
@@ -550,6 +879,17 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(notices.notifiedBodies, [VoiceTurnController.nobodySpokeMessage])
         XCTAssertEqual(turn.threadParentId, 60)
         XCTAssertEqual(finalized, [])
+    }
+
+    /// Three minutes without a word count as Stop.
+    func testNobodySpokeAfterAnAnswer() async throws {
+        try closing(101)
+        await record()
+        live.closes(101, after: 60, why: .quiet)
+        XCTAssertEqual(notices.toasts, [VoiceTurnController.nobodySpokeMessage])
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertTrue(turn.isNoting)
+        XCTAssertFalse(audio.cueOn)
     }
 
     func testTheThreadsNewestNodeIsKnownWhileItGoesOn() async {

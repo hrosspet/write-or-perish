@@ -56,6 +56,16 @@ final class CallSimulationTests: XCTestCase {
             .joined(separator: "\n"))
     }
 
+    /// The recording's log says how long each turn waited, and when the transcription broke.
+    func testTheLogSaysWhatWasWaitedFor() {
+        var notes: [String] = []
+        for seed in 1...10 { notes += CallSimulation(seed: seed).run().notes }
+        for part in ["turn 1 goes out ", "turn 1 taken after ", ": no answer after ", ", at try 2",
+                     "the transcription broke", "the transcription is back after ", "the screen says speaking"] {
+            XCTAssertTrue(notes.contains { $0.contains(part) }, part)
+        }
+    }
+
     func testAWholeConversation() {
         var options = CallSimulation.Options()
         options.conversation = true

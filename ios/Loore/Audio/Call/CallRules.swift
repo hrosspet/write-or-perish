@@ -94,8 +94,10 @@ enum CallEvent: Equatable {
     case mute
     case unmute
     /// The server made the entry; text: its words from the recording; then: after
-    /// this answer live is over.
-    case answered(key: String, entryId: Int?, replyId: Int?, text: String? = nil, then: CallThen? = nil)
+    /// this answer live is over. To Stop: closing, aloud: the reply is Loore's closing turn;
+    /// without a reply all is done (code: why Loore's was left out).
+    case answered(key: String, entryId: Int?, replyId: Int?, text: String? = nil, then: CallThen? = nil,
+                  closing: Bool = false, aloud: Bool = false, code: String? = nil)
     /// A try to send the turn failed; it is tried again.
     case trouble(key: String)
     /// The server has the entry; its words are still to come.
@@ -187,7 +189,8 @@ struct CallTurn: Equatable {
     var segments: [Int]
     var missing: Bool
     var pausedAt: Double
-    /// At Stop: the usual reply, to all of it.
+    /// At Stop. The server decides what it brings; the text is empty when nothing is
+    /// unanswered.
     var final: Final?
 
     struct Final: Equatable {
@@ -211,10 +214,19 @@ struct CallFinish: Equatable {
     var unheard: Bool
 }
 
+/// Loore's closing turn: whether its words may be said, and why the conversation is over
+/// (Stop, or nobody spoke for three minutes).
+struct CallClosing: Equatable {
+    var aloud: Bool
+    var why: CallEndReason
+}
+
 enum CallOver: Equatable {
-    /// The answer to Stop.
-    case answered(replyId: Int?, entryId: Int?)
-    /// Or why there is none.
+    /// The answer to Stop: the usual reply, or Loore's closing turn.
+    case answered(replyId: Int, entryId: Int?, closing: CallClosing? = nil)
+    /// It is over, and there is nothing more; code: why the closing turn was left out.
+    case ended(CallEndReason, entryId: Int?, code: String?)
+    /// Or why there is no reply.
     case refused(message: String?, code: String?, entryId: Int?)
     /// The recording goes on, under `parentId`.
     case recording(why: CallPlainReason, parentId: Int?)
@@ -230,7 +242,8 @@ struct CallPicture: Equatable {
 
     enum Over: Equatable {
         case finished(CallEndReason, message: String?, code: String?)
-        case answered(replyId: Int?, entryId: Int?)
+        case answered(replyId: Int, entryId: Int?, closing: CallClosing? = nil)
+        case ended(CallEndReason, entryId: Int?, code: String?)
         case refused(message: String?, code: String?, entryId: Int?)
         case recording(CallPlainReason)
         case leave

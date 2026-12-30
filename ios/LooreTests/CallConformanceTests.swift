@@ -31,6 +31,13 @@ final class CallConformanceTests: XCTestCase {
         XCTAssertEqual(different, [], different.prefix(5).joined(separator: "\n"))
     }
 
+    func testAfterStop() throws {
+        let cases = try CallConformance.json(recorded("closing"))["closings"] as? [CallConformance.JSON] ?? []
+        XCTAssertGreaterThan(cases.count, 9)
+        let different = CallConformance.closings(cases)
+        XCTAssertEqual(different, [], different.prefix(5).joined(separator: "\n"))
+    }
+
     func testTheEngine() throws {
         let json = try CallConformance.json(recorded("calls"))
         let calls = json["calls"] as? [CallConformance.JSON] ?? []

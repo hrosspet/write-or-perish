@@ -13,7 +13,6 @@ struct LiveScreen: View {
     let call: CallController
     /// What the screen asked, until somebody speaks; nil where Loore said it aloud.
     let question: String?
-    let elapsed: Double
 
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.dynamicTypeSize) private var textSize
@@ -32,18 +31,26 @@ struct LiveScreen: View {
             let soundHeight: CGFloat = isLow ? 124 : EcgView.box.height
             if verticalSize == .compact {
                 HStack(spacing: 40) {
-                    LiveRoom(alignment: .center, showsEnd: hasWords) { said(state) }
+                    LiveRoom(alignment: .center, showsEnd: hasWords || explains(state)) { said(state) }
                     VStack(spacing: 0) {
-                        sound(state, soundHeight)
-                        LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
+                        // The sound gives way, never the buttons: they stand above the tab bar.
+                        GeometryReader { left in
+                            sound(state, left.size.height).frame(width: left.size.width)
+                        }
+                        .frame(maxHeight: soundHeight)
+                        LiveButtons(voice: voice, call: call, state: state)
+                            // INTRODUCED HEURISTIC: larger, the word above Stop would push it
+                            // below the edge of a small phone.
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity)
                 }
             } else {
                 VStack(spacing: 0) {
-                    LiveRoom(alignment: .bottom, showsEnd: hasWords) { said(state) }
+                    LiveRoom(alignment: .bottom, showsEnd: hasWords || explains(state)) { said(state) }
                     sound(state, soundHeight)
-                    LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
+                    LiveButtons(voice: voice, call: call, state: state)
                         .frame(maxHeight: .infinity, alignment: .top)
                 }
             }
@@ -54,6 +61,14 @@ struct LiveScreen: View {
     }
 
     private var hasWords: Bool { call.picture?.words?.isEmpty == false }
+    /// Why nothing goes on stands below Loore's last sentence: with large text the room is
+    /// too small for both. Not where Loore's voice is missing: that answer is read from its
+    /// beginning.
+    private func explains(_ state: LiveState) -> Bool {
+        if state.explanation(call.alone) != nil { return true }
+        guard call.isOn, let picture = call.picture else { return false }
+        return picture.blocked != nil || picture.note.map { $0 != CallRules.silentReplyText } ?? false
+    }
 
     private func said(_ state: LiveState) -> some View {
         LiveSaid(picture: call.isOn ? call.picture : nil, state: state,
@@ -69,6 +84,7 @@ struct LiveScreen: View {
                 EcgView(active: !voice.isPaused, showScanline: !voice.isPaused)
                     .id(voice.isPaused)
                     .padding(.bottom, -32)
+                    .scaleEffect(min(1, height / 110))
             }
         }
         .frame(maxWidth: 440)
@@ -147,7 +163,7 @@ enum LiveState: String, CaseIterable {
 /// longer than the room scrolls.
 private struct LiveRoom<Content: View>: View {
     var alignment: Alignment
-    /// Of the person's own words the newest matter.
+    /// Of the person's own words the newest matter, and why nothing goes on.
     var showsEnd: Bool
     @ViewBuilder var content: () -> Content
 
@@ -237,7 +253,6 @@ private struct LiveButtons: View {
     let voice: VoiceTurnController
     let call: CallController
     let state: LiveState
-    let elapsed: Double
     @State private var saidAloud: LiveState?
     /// Stop stands where Record was: the second tap of a double tap on Record is no
     /// Stop, as on the web. INTRODUCED HEURISTIC: 0.4 s.
@@ -254,18 +269,12 @@ private struct LiveButtons: View {
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
                     .accessibilityIdentifier("call.state")
-                if !call.isOn, state != .starting {
-                    Text(AudioTimeFormat.recording(elapsed))
-                        .font(LooreFont.sans(15.2, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("voice.elapsed")
-                }
+                if !call.isOn, state != .starting { Elapsed(voice: voice) }
             }
             .frame(minHeight: 50, alignment: .top)
             .padding(.bottom, 6)
             HStack(spacing: 24) {
-                if call.hasSound, state != .paused { placeMenu } else { side }
+                if call.hasSound, state != .paused { PlaceMenu(call: call) } else { side }
                 middle
                 if state == .paused { side } else { beside }
             }
@@ -331,8 +340,28 @@ private struct LiveButtons: View {
         }
     }
 
-    /// Where Loore's voice is heard.
-    private var placeMenu: some View {
+}
+
+/// The recording's time. A view of its own, as only it is drawn anew several times a
+/// second: with the rest of the screen the open menu was, and a tap on it could be lost.
+private struct Elapsed: View {
+    let voice: VoiceTurnController
+
+    var body: some View {
+        Text(AudioTimeFormat.recording(voice.elapsed))
+            .font(LooreFont.sans(15.2, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .monospacedDigit()
+            .accessibilityIdentifier("voice.elapsed")
+    }
+}
+
+/// Where Loore's voice is heard. A view of its own too: what the person hears and says
+/// changes the buttons beside it.
+private struct PlaceMenu: View {
+    let call: CallController
+
+    var body: some View {
         Menu {
             Picker("Sound", selection: Binding(get: { call.place }, set: { call.choose($0) })) {
                 ForEach(call.places) { Label($0.name, systemImage: $0.symbol).tag($0) }
@@ -343,13 +372,14 @@ private struct LiveButtons: View {
         .accessibilityLabel("Sound: \(call.place.name)")
         .accessibilityIdentifier("call.place")
     }
+}
 
-    private func quiet<Icon: View>(@ViewBuilder _ icon: () -> Icon) -> some View {
-        icon()
-            .font(.system(size: 16))
-            .foregroundStyle(LooreColor.textSecondary)
-            .frame(width: 44, height: 44)
-            .overlay(Circle().stroke(LooreColor.borderHover, lineWidth: 1))
-            .contentShape(Circle())
-    }
+/// The look of the two beside Stop.
+@MainActor private func quiet<Icon: View>(@ViewBuilder _ icon: () -> Icon) -> some View {
+    icon()
+        .font(.system(size: 16))
+        .foregroundStyle(LooreColor.textSecondary)
+        .frame(width: 44, height: 44)
+        .overlay(Circle().stroke(LooreColor.borderHover, lineWidth: 1))
+        .contentShape(Circle())
 }

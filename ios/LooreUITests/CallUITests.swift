@@ -71,7 +71,7 @@ final class CallUITests: XCTestCase {
         _ = try happened("")
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
                     "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "startAfter": 0, "offers": false,
-                    "firstWord": 900])
+                    "firstWord": 900, "closing": "aloud", "closingWords": 1500, "closingDone": 6000, "closingCard": false])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -112,7 +112,7 @@ final class CallUITests: XCTestCase {
         button.tap()
     }
 
-    /// Stop, and the usual spoken reply after it.
+    /// Stop, and the spoken reply after it: the usual one, or Loore's closing words.
     private func stopAndHearTheReply() throws {
         element("voice.stop").tap()
         try wait("the usual reply", 30) { self.element("voice.continue").exists }
@@ -140,8 +140,8 @@ final class CallUITests: XCTestCase {
 
     // MARK: The walks
 
-    /// One way to speak: Record, a conversation with every state once, Stop, the usual
-    /// reply, Record again, and the thread with an answer that was spoken over.
+    /// One way to speak: Record, a conversation with every state once, Stop, Loore's closing
+    /// words, Record again, and the thread with an answer that was spoken over.
     func testWholeConversation() throws {
         try launch()
         XCTAssertTrue(element("voice.record").waitForExistence(timeout: 20))
@@ -176,12 +176,20 @@ final class CallUITests: XCTestCase {
         }
         XCTAssertGreaterThan(try happened("stop").count, 0, "she spoke over Loore")
         XCTAssertGreaterThan(try happened("let go").count, 0, "what is answered leaves the recording")
+        try server(["closingCard": true])
         element("voice.stop").tap()
-        pass(0.2)
-        snapshot("stopping")
-        try wait("the usual reply", 30) { self.element("voice.continue").exists }
-        pass(1)
-        snapshot("reply")
+        try wait("Record is back at once", 2) { self.element("voice.record").exists }
+        XCTAssertTrue(element("voice.noting").exists)
+        XCTAssertFalse(element("voice.thinking").exists)
+        snapshot("noting")
+        try wait("the closing words are said", 30) { self.element("voice.continue").exists }
+        try wait("and shown") { self.element("voice.closing").exists }
+        snapshot("closing-words")
+        try wait("all is noted", 30) { !self.element("voice.noting").exists }
+        XCTAssertTrue(element("voice.closing").exists)
+        let task = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Call her on Sunday")).firstMatch
+        try wait("the change it proposes is a card") { task.exists }
+        snapshot("closed-with-a-card")
         XCTAssertTrue(try happened("finalize").isEmpty, "Stop was answered in the conversation")
 
         // The next recording is live again.
@@ -193,12 +201,21 @@ final class CallUITests: XCTestCase {
         snapshot("log")
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "I")).firstMatch.tap()
         XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 15))
-        // Above the newest answer, where the thread opens.
-        for _ in 0..<12 where !element("answer.neverSaid").exists || !element("answer.neverSaid").isHittable {
+        // Above the newest answer, where the thread opens. A closed card shows only what was
+        // said; the rest stands in the open one.
+        let said = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "That's a hard thing to see")).firstMatch
+        for _ in 0..<12 where !said.exists || !said.isHittable {
             app.swipeDown()
             pass(0.5)
         }
         snapshot("thread")
+        let open = app.buttons.matching(NSPredicate(format: "label == %@", "Expand preview")).allElementsBoundByIndex
+            .filter { $0.frame.minY >= said.frame.minY }.min { $0.frame.minY < $1.frame.minY }
+        open?.tap()
+        pass(1)
+        snapshot("thread-spoken-over")
+        XCTAssertTrue(element("answer.neverSaid").exists, "You spoke here. Loore didn't say the rest:")
         XCTAssertEqual(try happened("not found").filter { ($0["path"] as? String ?? "").contains("call") }.count, 0)
     }
 
@@ -210,6 +227,8 @@ final class CallUITests: XCTestCase {
         try wait("words") { self.element("call.words").exists }
         pass(3)
         snapshot("words")
+        // Also with the phone on its side.
+        XCTAssertLessThan(element("voice.stop").frame.maxY, app.tabBars.firstMatch.frame.minY, "Stop above the tabs")
         try wait("Loore speaks", 60) { self.state == "Speaking" }
         pass(1)
         snapshot("speaking")
@@ -284,6 +303,43 @@ final class CallUITests: XCTestCase {
         pass(2)
         try stopAndHearTheReply()
         XCTAssertEqual(try happened("finalize").count, 2)
+    }
+
+    /// After Stop: closing words that are only shown, none at all, and Record before they begin.
+    func testLooreClosesTheConversation() throws {
+        for closing in ["silent", "nothing", "failed", "aloud"] {
+            try launch()
+            try server(["closing": closing, "closingWords": 3000, "closingDone": 7000])
+            try record()
+            try wait("Loore answers", 60) { self.state == "Speaking" }
+            pass(1.5)
+            element("voice.stop").tap()
+            try wait("Record is back at once", 2) { self.element("voice.record").exists }
+            XCTAssertTrue(element("voice.noting").exists)
+            let place = element("voice.record").frame
+            switch closing {
+            case "silent":
+                try wait("its words") { self.element("voice.closing").exists }
+                snapshot("closing-silent")
+                XCTAssertEqual(element("voice.record").frame, place, "Record stays where it is")
+                try wait("all is noted") { !self.element("voice.noting").exists }
+                XCTAssertFalse(element("voice.continue").exists, "nothing is played")
+                snapshot("closing-silent-done")
+            case "nothing", "failed":
+                try wait("nothing is said of it") { !self.element("voice.noting").exists }
+                XCTAssertFalse(element("voice.closing").exists)
+                snapshot("closing-\(closing)")
+            default:
+                element("voice.record").tap()
+                try wait("it is live again", 30) { self.state == "Listening" }
+                XCTAssertFalse(element("voice.closing").exists)
+                let last = try happened("the closing turn").last?["reply"] as? Int
+                XCTAssertEqual(try happened("start").last?["node"] as? Int, last, "under the closing turn")
+                pass(4)
+                XCTAssertFalse(element("voice.continue").exists, "its words are not said any more")
+                snapshot("closing-record")
+            }
+        }
     }
 
     /// The server takes long to open the recording: what is said from the press on is heard
@@ -472,7 +528,10 @@ final class CallUITests: XCTestCase {
         try wait("it is live") { self.state == "Listening" }
         pass(20)
         snapshot("silence")
-        try wait("it ends", 220) { self.element("voice.record").exists }
+        // Three minutes. Nothing was answered yet, so it ends as with Stop: the recording has
+        // what live may not have heard, and is never dropped without a word.
+        try wait("it ends", 220) { self.element("voice.continue").exists }
+        XCTAssertEqual(try happened("finalize").count, 1)
         snapshot("silence-over")
     }
 }

@@ -173,7 +173,7 @@ final class CallController: VoiceLive {
             try sound.start(mixer)
         } catch {
             log.info("call: no microphone")
-            giveSound()
+            giveSound(for: "it did not start")
             return refuse()
         }
         UIApplication.shared.isIdleTimerDisabled = true
@@ -197,7 +197,7 @@ final class CallController: VoiceLive {
             // The ordinary microphone may have taken the sound's place: it has the same outlet.
             end: { [weak self, weak outlet] in
                 guard let self, let outlet, let sound = self.sound, sound.outlet === outlet else { return }
-                if self.session?.isSayingItsLast == true { sound.stopListening() } else { self.closeSound() }
+                if self.session?.isSayingItsLast == true { sound.stopListening() } else { self.closeSound("the recorder has ended") }
             })
     }
 
@@ -322,7 +322,7 @@ final class CallController: VoiceLive {
         switch outcome.how {
         case .answered: RecordingLog.shared.note("call: over, Stop was answered")
         case .recording(let why): RecordingLog.shared.note("call: over, the recording has to answer (\(why))")
-        case .refused, .finished, .leave: RecordingLog.shared.note("call: over")
+        case .refused, .finished, .ended, .leave: RecordingLog.shared.note("call: over")
         }
         var isAlone = false
         if case .recording(let why) = outcome.how, why != .finalize {
@@ -330,7 +330,7 @@ final class CallController: VoiceLive {
             isAlone = true
         }
         forgetSession()
-        if !isAlone { closeSound() }
+        if !isAlone { closeSound("the conversation is over") }
         onOver?(outcome)
         if isAlone {
             // Held or muted: that is the recording's now.
@@ -380,6 +380,8 @@ final class CallController: VoiceLive {
         return false
     }
 
+    var hasAnswered: Bool { session?.hasAnswered == true }
+
     /// Not while a phone call has the sound: nobody would hear it, and it would wait.
     var letsAnswerEnd: Bool { !isHeld && session?.letsAnswerEnd == true }
 
@@ -412,7 +414,7 @@ final class CallController: VoiceLive {
         phase = nil
         alone = nil
         isMuted = false
-        giveSound()
+        giveSound(for: "Voice begins anew or was left")
         onChange?()
     }
 
@@ -433,8 +435,9 @@ final class CallController: VoiceLive {
     var isAwayFromHeadset: Bool { hasSound && chosen.map { $0.kind != .headset } ?? false }
 
     /// The microphone goes off at once; Loore's voice fades out.
-    private func closeSound() {
+    private func closeSound(_ why: String) {
         guard let closing = sound else { return }
+        RecordingLog.shared.note("call: the sound is closed: \(why)")
         sound = nil
         early = []
         hasStoppedEarly = false
@@ -454,9 +457,9 @@ final class CallController: VoiceLive {
     }
 
     /// Something of the turn plays now (its answer, a sentence): the session is its.
-    func giveSound() {
+    func giveSound(for what: String) {
         guard session == nil, pressed == nil else { return }
-        closeSound()
+        closeSound(what)
         fading?.stopNow()
     }
 

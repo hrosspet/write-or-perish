@@ -85,8 +85,7 @@ struct VoiceView: View {
         ZStack(alignment: .topTrailing) {
             if showsLiveScreen {
                 LiveScreen(voice: voice, call: app.audio.call,
-                           question: prompt,
-                           elapsed: voice.elapsed)
+                           question: prompt)
             } else {
             GeometryReader { viewport in
                 ScrollView {
@@ -232,9 +231,17 @@ struct VoiceView: View {
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            promptText
-                // On a small phone the sentence beside Text Mode reaches down to it.
-                .opacity(returnSentence != nil && !typeSize.isAccessibilitySize ? 0 : 1)
+            if showsClosing {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText)
+                    // INTRODUCED HEURISTIC: room for its three sentences from the start, so
+                    // that Record stays where it is when they come.
+                    .frame(minHeight: 132, alignment: .bottom)
+                    .padding(.bottom, 32)
+            } else {
+                promptText
+                    // On a small phone the sentence beside Text Mode reaches down to it.
+                    .opacity(returnSentence != nil && !typeSize.isAccessibilitySize ? 0 : 1)
+            }
             EcgView(active: recording && !voice.isPaused, showScanline: recording && !voice.isPaused,
                     dim: !recording)
                 .id(recording)
@@ -258,6 +265,7 @@ struct VoiceView: View {
                         .padding(.bottom, 24)
                 }
             } else {
+                if voice.isClosing { proposals }
                 OfflineNotice()
                 if voice.lengthNotice { threadLengthNotice }
                 if voice.hasError {
@@ -273,7 +281,14 @@ struct VoiceView: View {
     }
 
     @ViewBuilder private var recordControl: some View {
-        if voice.phase == .ready {
+        if voice.isHandingOver {
+            // Stop was here a moment ago, and Record is as soon as it can record.
+            VoiceRoundButton(enabled: false, dimmed: 0.5, action: {}) { ProgressView().tint(LooreColor.accent) }
+                .accessibilityLabel("Stopping")
+                .accessibilityIdentifier("voice.handingOver")
+            // The recording has to say the last words, which may take a while.
+            if voice.state == .transcribing { cancelButton }
+        } else if voice.phase == .ready {
             VoiceRoundButton(enabled: online && !voice.isGleaning && !voice.approvalWaiting, action: startRecording) {
                 RecordGlyph(enabled: online && !voice.approvalWaiting)
             }
@@ -341,19 +356,23 @@ struct VoiceView: View {
                 .foregroundStyle(LooreColor.textMuted)
                 .padding(.top, 16)
                 .accessibilityIdentifier("voice.thinking")
-            Button { voice.cancelProcessing() } label: {
-                Text("✕")
-                    .font(LooreFont.sans(12.8, .regular))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-            }
-            .buttonStyle(.plain)
-            .opacity(0.5)
-            .padding(.top, 32)
-            .accessibilityLabel("Cancel")
-            .accessibilityIdentifier("voice.cancel")
+            cancelButton
         }
+    }
+
+    private var cancelButton: some View {
+        Button { voice.cancelProcessing() } label: {
+            Text("✕")
+                .font(LooreFont.sans(12.8, .regular))
+                .foregroundStyle(LooreColor.textMuted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .opacity(0.5)
+        .padding(.top, 32)
+        .accessibilityLabel("Cancel")
+        .accessibilityIdentifier("voice.cancel")
     }
 
     private var playbackPhase: some View {
@@ -362,13 +381,10 @@ struct VoiceView: View {
             WaveformBars(animated: player.isPlaying).padding(.bottom, 24)
             VoicePlayerControls(player: player)
             VoiceChapterList(player: player)
-            VoiceProposalSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
-                              toolCallsMeta: voice.toolCallsMeta,
-                              onContentChange: { voice.setReplyContent($0) },
-                              currentContent: { voice.replyContent },
-                              onApplied: { voice.updateToolMeta($0, $1) })
-            VoiceErrandSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
-                            toolCallsMeta: voice.toolCallsMeta)
+            if showsClosing {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText).padding(.top, 24)
+            }
+            proposals
             Spacer().frame(height: 32)
             OfflineNotice()
             if let block = voice.aiBlock, block.isThreadTooLong {
@@ -400,6 +416,20 @@ struct VoiceView: View {
                 gleanButton
             }
         }
+    }
+
+    /// Loore closes the conversation that was just stopped, or has.
+    private var showsClosing: Bool { voice.isNoting || voice.closingText != nil }
+
+    @ViewBuilder
+    private var proposals: some View {
+        VoiceProposalSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
+                          toolCallsMeta: voice.toolCallsMeta,
+                          onContentChange: { voice.setReplyContent($0) },
+                          currentContent: { voice.replyContent },
+                          onApplied: { voice.updateToolMeta($0, $1) })
+        VoiceErrandSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
+                        toolCallsMeta: voice.toolCallsMeta)
     }
 
     /// The thread is getting long (#648): AI replies will stop soon. Calm, muted,
@@ -578,6 +608,10 @@ struct VoiceView: View {
     /// is too long for another reply (#648) (web `VoicePage`).
     private func aiBlockView(_ block: VoiceAIBlock) -> some View {
         VStack(spacing: 0) {
+            // It took the thread to its limit.
+            if showsClosing {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText).padding(.bottom, 40)
+            }
             Text(block.heading)
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
@@ -822,7 +856,7 @@ struct VoiceView: View {
     }
 
     private func startRecording() {
-        guard aiBlock == nil else { return }
+        guard aiBlock == nil, !voice.hasJustStopped else { return }
         guard ours else { return beginAnew() }
         // The button is off while a change waits; the dialog is the way on.
         if voice.approvalWaiting {
@@ -1146,6 +1180,38 @@ struct VoiceChapterList: View {
 /// The reply's proposal card (web `ProposalInline` with `tool_calls_meta`,
 /// `size="roomy"` on the Voice page): M2's `ProposalCard` (roomy) under the
 /// player when the final reply carries proposal sections.
+/// After a live conversation: that Loore notes it down, and then its closing words
+/// (docs/LIVE-CALL.md). They look like Loore's sentences during the conversation.
+struct ClosingWords: View {
+    let isNoting: Bool
+    let text: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let text {
+                Text(MarkdownEdits.stripInlineMarkdown(text))
+                    .font(LooreFont.serif(19.2, .regular, relativeTo: .body))
+                    .foregroundStyle(LooreColor.textPrimary)
+                    .lineSpacing(4)
+                    .accessibilityLabel("Loore: \(text)")
+                    .accessibilityIdentifier("voice.closing")
+            }
+            if isNoting {
+                Text(ClosingTurn.notingText)
+                    .font(LooreFont.sans(14.4, .light))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .accessibilityIdentifier("voice.noting")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 560)
+        .onAppear {
+            if isNoting { AccessibilityNotification.Announcement(ClosingTurn.notingText).post() }
+        }
+    }
+}
+
 struct VoiceProposalSlot: View {
     let content: String?
     let nodeId: Int?

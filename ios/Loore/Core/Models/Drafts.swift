@@ -365,6 +365,10 @@ struct StreamingSessionStatus: Decodable, Sendable {
     var llmNodeId: Int?
     /// The user's message node, which the reply hangs under (#514).
     var userNodeId: Int?
+    /// The reply is Loore's closing turn after a live conversation (docs/LIVE-CALL.md);
+    /// `aloud`: its words may be said.
+    var closing: Bool
+    var aloud: Bool
     /// The reply was skipped (spend cap, bad placeholder, …).
     var warning: String?
     /// The skipped reply's reason as a code the app acts on: `thread_too_long`
@@ -376,7 +380,7 @@ struct StreamingSessionStatus: Decodable, Sendable {
     var recorded: ChosenSettings?
 
     enum CodingKeys: String, CodingKey {
-        case chunks, content, warning, live, recorded
+        case chunks, content, warning, live, recorded, closing, aloud
         case warningCode = "warning_code"
         case sessionId = "session_id"
         case draftId = "draft_id"
@@ -402,6 +406,8 @@ struct StreamingSessionStatus: Decodable, Sendable {
         content = c.tolerant(.content, default: "")
         llmNodeId = c.tolerant(.llmNodeId)
         userNodeId = c.tolerant(.userNodeId)
+        closing = c.tolerant(.closing, default: false)
+        aloud = c.tolerant(.aloud, default: false)
         warning = c.tolerant(.warning)
         warningCode = c.tolerant(.warningCode)
         live = c.tolerant(.live, default: false)

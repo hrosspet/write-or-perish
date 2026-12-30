@@ -67,9 +67,11 @@ struct CallStart: Equatable {
 /// How a call ended, with the newest node it made.
 struct CallOutcome: Equatable {
     var how: CallPicture.Over
-    /// Where a recording that goes on belongs.
+    /// Where a recording that goes on belongs, or what the answer to Stop follows.
     var parentId: Int?
     var node: Int?
+    /// Loore has given an answer in it that was heard, in part at least.
+    var hasAnswered = false
 }
 
 /// 20 ms of the microphone's sound, and when it came.
@@ -97,6 +99,8 @@ final class CallSession {
     /// answered part to be let go of.
     static let savedWithin = 5000.0
     static let letGoWithin = 2000.0
+    /// And a Stop with nothing unanswered for the answer that it has interrupted.
+    static let stoppedWithin = 1000.0
 
     static let noAnswerText = "Loore couldn't answer. What you said is saved. Say something to try again."
     static let notSentText = "Loore can't be reached. What you said is kept and goes with your next words."
@@ -160,6 +164,8 @@ final class CallSession {
     /// At an end with nothing unanswered the server drops all of it (`/end`).
     private var isNothingLeft = false
     private var finalKey: String? // of the turn that Stop sent
+    private var finalParent: Int?
+    private var interrupting = CallLater(true) // the server learns where Loore was interrupted
     private var stopped = CallLater(true)
 
     private var events: [CallEvent] = []
@@ -205,6 +211,8 @@ final class CallSession {
             getSecret: { [weak self] in self?.getSecret($0) },
             openSocket: { server.network.socket(url: $0.url, secret: $0.value) },
             dispatch: { [weak self] in self?.transcribed($0) })
+        transcriber.onDelay = { [weak self] in self?.notes.words(after: $0, came: $1) }
+        transcriber.onConfirmed = { [weak self] in self?.notes.confirmed(after: $0) }
         ticking = time.every(Self.tickMs) { [weak self] in self?.tick() }
         show()
         starting.then { [weak self] started in
@@ -220,8 +228,11 @@ final class CallSession {
 
     private func transcribed(_ event: CallEvent) {
         switch event {
-        case .offline: isOffline = true
+        case .offline(let starting):
+            isOffline = true
+            if !starting { notes.broke(time.now) }
         case .online:
+            notes.isBack(time.now)
             guard isOffline else { return }
             isOffline = false
         default: break
@@ -268,6 +279,7 @@ final class CallSession {
     private func show(_ view: CallPicture? = nil) {
         let view = view ?? engine.view()
         if view == shown { return }
+        if view.state != shown?.state { onNote?("the screen says \(view.state.rawValue)") }
         shown = view
         onView(view)
     }
@@ -298,7 +310,9 @@ final class CallSession {
             noteLevels("Loore is as loud as before")
             player.louder()
         case .silence: player.silence()
-        case .stop(let replyId, let heard, let ended): server.stopReply(replyId, heard: heard, ended: ended)
+        case .stop(let replyId, let heard, let ended):
+            onNote?(heard == 0 && !ended ? "an answer was dropped before it was heard" : "an answer was stopped after \(heard) characters")
+            interrupting = server.stopReply(replyId, heard: heard, ended: ended)
         case .deaf:
             isSayingItsLast = true
             stopHearing()
@@ -324,7 +338,13 @@ final class CallSession {
 
     private func takeTurn(_ turn: CallTurn) {
         let key = turn.key
-        if turn.final != nil { finalKey = key }
+        let number = key.split(separator: "-").last.map(String.init) ?? ""
+        let sentAt = time.now
+        var tries = 1
+        func took() -> String { "\(Int(time.now - sentAt)) ms" + (tries > 1 ? ", at try \(tries)" : "") }
+        onNote?("turn \(number) goes out \(Int(sentAt - turn.pausedAt)) ms after the last sound"
+                + (turn.missing ? ", its words come from the recording" : "") + (turn.final != nil ? ", for Stop" : ""))
+        if turn.final != nil { (finalKey, finalParent) = (key, turn.parentId) }
         timing.start(key, pausedAt: turn.pausedAt)
         // Taken now: the call may end meanwhile and let go of the sound.
         let file = turn.missing ? recordings.file(of: turn.segments) : nil
@@ -345,17 +365,30 @@ final class CallSession {
         starting.then { started in
             guard let started = started.start else { return } // the recording goes on
             body["call_id"] = .string(started.callId)
-            self.server.sendTurn(body, onTrouble: { self.dispatch(.trouble(key: key)) }, isTaken: {
-                // Its words went with Stop's turn, or are the recording's now.
-                self.isOver || (self.finalKey != nil && self.finalKey != key)
-            }, { answer in
-                if turn.missing, !answer.refused, let entryId = answer.entryId {
-                    self.dispatch(.taken(key: key))
-                    self.fromRecording(turn, started.callId, entryId, file) { self.turnAnswered(key, $0) }
-                } else {
-                    self.turnAnswered(key, answer)
-                }
-            })
+            // The closing turn reads how far Loore's last answer was heard. Words are sent at
+            // once: the app may close.
+            let isEmpty = turn.final != nil && turn.text.isEmpty
+            self.time.within(Self.stoppedWithin, isEmpty ? [self.interrupting] : []) {
+                self.server.sendTurn(body, onTrouble: {
+                    self.onNote?("turn \(number): no answer after \(took())")
+                    tries += 1
+                    self.dispatch(.trouble(key: key))
+                }, isTaken: {
+                    // Its words went with Stop's turn, or are the recording's now.
+                    self.isOver || (self.finalKey != nil && self.finalKey != key)
+                }, { answer in
+                    self.onNote?("turn \(number) \(answer.refused ? "refused" : "taken") after \(took())")
+                    if turn.missing, !answer.refused, let entryId = answer.entryId {
+                        self.dispatch(.taken(key: key))
+                        self.fromRecording(turn, started.callId, entryId, file) {
+                            self.onNote?("turn \(number): \($0.refused ? "no words" : "the words") from the recording after \(took())")
+                            self.turnAnswered(key, $0)
+                        }
+                    } else {
+                        self.turnAnswered(key, answer)
+                    }
+                })
+            }
         }
     }
 
@@ -366,7 +399,7 @@ final class CallSession {
         } else {
             timing.answered(key, answer.replyId)
             dispatch(.answered(key: key, entryId: answer.entryId, replyId: answer.replyId, text: answer.text,
-                               then: answer.then))
+                               then: answer.then, closing: answer.closing, aloud: answer.aloud, code: answer.code))
         }
     }
 
@@ -448,7 +481,8 @@ final class CallSession {
     // MARK: The microphone
 
     /// For the recording's log: numbers only.
-    var onNote: ((String) -> Void)?
+    var onNote: ((String) -> Void)? { didSet { notes.onNote = onNote } }
+    private var notes = CallNotes()
 
     private func noteLevels(_ what: String) {
         func dB(_ x: Double?) -> String { x.map { String(Int($0.rounded())) } ?? "unknown" }
@@ -518,6 +552,7 @@ final class CallSession {
     private func tick() {
         if isOver { return }
         transcriber.tick()
+        notes.unsent(transcriber.unsent)
         dispatch(.tick(dip: detector.dip))
     }
 
@@ -570,6 +605,8 @@ final class CallSession {
     var letsAnswerEnd: Bool { !isOver && engine.letsAnswerEnd }
     /// It is: the microphone is off, Loore's voice goes on.
     private(set) var isSayingItsLast = false
+    /// Loore has given an answer that was heard, in part at least.
+    var hasAnswered: Bool { engine.hasAnswered }
 
     /// The conversation can't go on; the recording does.
     func goOnAlone(_ why: CallPlainReason, atOnce: Bool = false) { dispatch(.plain(why: why, atOnce: atOnce)) }
@@ -608,7 +645,10 @@ final class CallSession {
         case .leave:
             onSettled?()
             return
-        case .answered(let replyId, let entryId): outcome = CallOutcome(how: .answered(replyId: replyId, entryId: entryId))
+        case .answered(let replyId, let entryId, let closing):
+            outcome = CallOutcome(how: .answered(replyId: replyId, entryId: entryId, closing: closing), parentId: finalParent)
+        case .ended(let reason, let entryId, let code):
+            outcome = CallOutcome(how: .ended(reason, entryId: entryId, code: code))
         case .refused(let message, let code, let entryId):
             outcome = CallOutcome(how: .refused(message: message, code: code, entryId: entryId))
         case .recording(let reason, let parentId):
@@ -616,6 +656,7 @@ final class CallSession {
             outcome = CallOutcome(how: .recording(reason), parentId: parentId)
         }
         outcome.node = node
+        outcome.hasAnswered = hasAnswered
         // The recording finds only what was not answered. The own recording of the
         // last answered entry may still be on its way (it is sent on): its words are
         // in the thread, and would be there twice.
