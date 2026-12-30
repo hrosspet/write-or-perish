@@ -43,6 +43,11 @@ private final class Gate: @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class Gaps {
+    var all: [(seconds: Double, goesOn: Bool)] = []
+}
+
 /// A test upload queue whose fake server stores every chunk.
 @MainActor
 private func makeUploader(root: URL, gate: Gate, stored: @escaping @MainActor (StoredChunk) -> Void) -> ChunkUploader {
@@ -280,6 +285,101 @@ final class RecordingLeaveTests: XCTestCase {
         XCTAssertEqual(second.stored, 1)
         XCTAssertEqual(stored.map(\.session), ["a", "b"])
         XCTAssertEqual(stored.map(\.index), [0, 0])
+    }
+
+    // MARK: The encoder fails (#1089)
+
+    private func gaps(of recorder: VoiceRecorder) -> Gaps {
+        let gaps = Gaps()
+        recorder.onGap = { gaps.all.append(($0, $1)) }
+        return gaps
+    }
+
+    func testAFailedEncoderIsReplacedAndTheGapIsSaid() async throws {
+        let recorder = try recorder(seconds: 10)
+        let gaps = gaps(of: recorder)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("1 s recorded") { recorder.elapsed >= 1 }
+        recorder.pause() // cuts the first piece
+        try recorder.resume()
+        await wait("2 s more recorded") { recorder.elapsed >= 3 }
+
+        recorder.breakEncoder()
+        await wait("said") { !gaps.all.isEmpty }
+        XCTAssertEqual(gaps.all.first?.seconds ?? 0, 2, accuracy: 0.6, "only what was in no piece")
+        XCTAssertEqual(gaps.all.first?.goesOn, true)
+        XCTAssertGreaterThanOrEqual(recorder.elapsed, 3, "the clock goes on")
+        let then = recorder.elapsed
+        await wait("1.5 s with the new one") { recorder.elapsed >= then + 1.5 }
+
+        let outcome = await recorder.stop()
+        XCTAssertEqual(outcome.stored, 2)
+        XCTAssertEqual(stored.map(\.index), [0, 1])
+        XCTAssertTrue(stored.allSatisfy { hasFtyp($0.body) }, "the new encoder's first piece begins a stream of its own")
+        XCTAssertEqual(gaps.all.count, 1)
+    }
+
+    func testAnEncoderThatFailsBeforeStopIsSaid() async throws {
+        let recorder = try recorder(seconds: 10)
+        let gaps = gaps(of: recorder)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("2 s recorded") { recorder.elapsed >= 2 }
+
+        recorder.breakEncoder()
+        let outcome = await recorder.stop()
+        XCTAssertEqual(outcome.produced, 0)
+        XCTAssertEqual(gaps.all.map(\.goesOn), [false])
+        XCTAssertEqual(gaps.all.first?.seconds ?? 0, 2, accuracy: 0.6)
+    }
+
+    /// A pause has cut the last piece, so nothing is missing: nothing is said.
+    func testAnEncoderThatFailsInAPauseCostsNothing() async throws {
+        let recorder = try recorder(seconds: 10)
+        let gaps = gaps(of: recorder)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("2 s recorded") { recorder.elapsed >= 2 }
+        recorder.pause()
+        await wait("the piece is out") { !self.stored.isEmpty }
+        recorder.breakEncoder()
+        try recorder.resume()
+        let then = recorder.elapsed
+        await wait("1 s more recorded") { recorder.elapsed >= then + 1 }
+        let outcome = await recorder.stop()
+        XCTAssertEqual(outcome.stored, 2)
+        XCTAssertTrue(gaps.all.isEmpty, "\(gaps.all)")
+    }
+
+    func testEncodersThatFailAgainAndAgainHoldTheRecording() async throws {
+        let recorder = try recorder(seconds: 10)
+        var held = 0
+        recorder.onEncoderStopped = { held += 1 }
+        let gaps = gaps(of: recorder)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        for n in 1...VoiceRecorder.failuresAllowed.count {
+            let then = recorder.elapsed
+            await wait("0.8 s recorded") { recorder.elapsed >= then + 0.8 }
+            recorder.breakEncoder()
+            await wait("noticed") { gaps.all.count + held == n }
+        }
+        XCTAssertEqual(held, 1)
+        XCTAssertEqual(gaps.all.count, VoiceRecorder.failuresAllowed.count - 1)
+
+        // Resume tries once more, and what was missing is said then.
+        try recorder.resume()
+        XCTAssertEqual(gaps.all.count, VoiceRecorder.failuresAllowed.count)
+        XCTAssertEqual(gaps.all.last?.goesOn, true)
+        let then = recorder.elapsed
+        await wait("1 s more recorded") { recorder.elapsed >= then + 1 }
+        recorder.cancel()
+    }
+
+    func testTheSentences() {
+        XCTAssertEqual(VoiceRecorder.gapMessage(0.7, goesOn: true),
+                       "The recording stopped for about 1 second and goes on now. What you said in that time was not recorded.")
+        XCTAssertEqual(VoiceRecorder.gapMessage(12.4, goesOn: false),
+                       "The recording stopped about 12 seconds before the end. What you said in that time was not recorded.")
+        XCTAssertEqual(VoiceRecorder.gapMessage(125, goesOn: true),
+                       "The recording stopped for about 2 minutes and goes on now. What you said in that time was not recorded.")
     }
 
     // #753 review, must-fix: the left recording's uploads are slow, and the

@@ -173,6 +173,8 @@ final class FakeRecorder: VoiceRecording {
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
     var onSourceFailed: (() -> Void)?
+    var onGap: ((_ seconds: Double, _ goesOn: Bool) -> Void)?
+    var onEncoderStopped: (() -> Void)?
     var outcome = ChunkUploader.Outcome(produced: 2, stored: 2, failed: [], fatalMessage: nil)
     var startError: Error?
     weak var audio: FakeAudio?
@@ -1548,6 +1550,19 @@ final class VoiceTurnTests: XCTestCase {
     // hold, four hours; backend/utils/recording_limits): the turn stops at once,
     // says it in the server's words, and is finalized with the chunks the server
     // holds, never with the ones it refused, and without the "no connection?" text.
+    /// #1089: what a failed encoder cost is said, and the recording goes on.
+    func testAGapInTheRecordingIsSaidAndItGoesOn() async throws {
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+
+        recorder.onGap?(12, true)
+
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertEqual(notices.lasting, [VoiceRecorder.gapMessage(12, goesOn: true)])
+        XCTAssertEqual(errorSounds, 1)
+        XCTAssertFalse(turn.hasError)
+    }
+
     func testReachingTheRecordingsLimitStopsAndFinalizesWhatTheServerHolds() async throws {
         let words = "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."
         recorder.outcome = .init(produced: 962, stored: 960, failed: [], fatalMessage: nil, beyond: 2)

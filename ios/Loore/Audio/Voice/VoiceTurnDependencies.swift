@@ -68,6 +68,12 @@ protocol VoiceRecording: AnyObject {
     /// The microphone stopped and could not be restarted (after a route change):
     /// capture is held, as after an interruption.
     var onSourceFailed: (() -> Void)? { get set }
+    /// The encoder has failed, and so much of what was said is in no piece (#1089).
+    /// `goesOn`: a new one records; false: it was the recording's end.
+    var onGap: ((_ seconds: Double, _ goesOn: Bool) -> Void)? { get set }
+    /// No new encoder goes on: capture is held, as after an interruption. What is missing
+    /// is said at Resume or Stop.
+    var onEncoderStopped: (() -> Void)? { get set }
     func start(sessionId: String, uploadURL: URL, firstChunkIndex: Int, elapsedOffset: Double) throws
     /// As `start`, but the chunks stay on the phone until `releaseHeldChunks` (#388:
     /// a continued recording sends nothing before its claim answered).
