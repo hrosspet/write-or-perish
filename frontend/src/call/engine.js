@@ -440,9 +440,11 @@ export function createEngine({
 
   // The person waits for an answer, and the line is why: their words are not
   // there yet, or the server has not taken the turn. Not when it has: a model
-  // that looks things up may take a minute.
+  // that looks things up may take a minute. Nor for a sound that goes on: a noise
+  // is never sent off.
   const waitsForLine = () => !starting && !muted && microphone && !speaking()
-    && (!!entry.posting || loose().some((s) => !s.final && !s.aside && !s.echo && isLongEnough(s)));
+    && (!!entry.posting || loose().some((s) => s.committedAt !== null && !s.final
+      && !s.aside && !s.echo && isLongEnough(s)));
   const waitFor = () => (lineSince === null ? 0 : Math.min(now - lineSince, quietFor()));
 
   const isLongEnough = (segment) => hasWords(newWordsOf(segment))

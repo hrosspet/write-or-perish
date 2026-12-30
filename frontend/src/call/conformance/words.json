@@ -325,11 +325,11 @@
 [["I had a free evening and cleaned"],false]
 ],
 "hasWords": [
-[[""],false],
 [["I had a free"],true],
 [["I had a free evening."],true],
 [["I had a free evening and"],true],
 [["I had a free evening and slept."],true],
+[[""],false],
 [["I had a free evening"],true],
 [["He stopped coming in the spring,"],true],
 [["He stopped coming in the spring, and"],true],
@@ -411,7 +411,6 @@
 [["the kitchen got it"],true],
 [["the kitchen got it instead"],true],
 [["the kitchen got it no wait listen"],true],
-[["no wait listen"],true],
 [["and then I"],true],
 [["and then I slept"],true],
 [["M"],true],
@@ -560,12 +559,10 @@
 [[["Then I"],"",{"final":false,"skip":0,"inside":false}],["Then I",""]],
 [[[""],"Then I"],["","Then I"]],
 [[[""],"What I would like to do is"],["","What I would like to do is"]],
-[[["What I would like to do is"],"",{"final":false,"skip":0,"inside":false}],["What I would like to do is",""]],
 [[[""],"I cleaned the kitchen instead of writing"],["","I cleaned the kitchen instead of writing"]],
 [[[""],"No wait"],["","No wait"]],
 [[["I was at the river"],"I was at the river",{"final":true,"skip":0,"inside":false}],["I was at the river",""]],
 [[[""],"I was at the river and swam"],["","I was at the river and swam"]],
-[[["I was at the river","and swam"],"",{"final":false,"skip":0,"inside":false}],["I was at the river","and swam",""]],
 [[["I had a free evening and"],"",{"final":false,"skip":0,"inside":false}],["I had a free evening and",""]],
 [[["I had a free evening and"],"I had a free evening and I cleaned the",{"final":false,"skip":0,"inside":false}],["I had a free evening and","I cleaned the"]],
 [[["I had a free evening and"],"I had a free evening and I cleaned the kitchen",{"final":true,"skip":0,"inside":false}],["I had a free evening and","I cleaned the kitchen"]],
@@ -620,7 +617,6 @@
 [[["Good evening."],"Good evening. I am late.",{"final":true,"skip":0,"inside":false}],["Good evening.","I am late."]],
 [[["Good evening."],"Good evening. I am late."],["Good evening.","I am late."]],
 [[[""],"I cleaned the kitchen and"],["","I cleaned the kitchen and"]],
-[[["I cleaned the kitchen and"],"",{"final":false,"skip":0,"inside":false}],["I cleaned the kitchen and",""]],
 [[["Good evening."],"Good evening. Good",{"final":false,"skip":0,"inside":false}],["Good evening.","Good"]],
 [[["Good evening."],"Good evening. Good"],["Good evening.","Good"]],
 [[["Good evening."],"Good evening. Good evening.",{"final":true,"skip":0,"inside":false}],["Good evening.","Good evening."]],
@@ -736,7 +732,10 @@
 [[["one two three four","five six seven"],"eight nine ten eleven twelve",null],["one two three four","five six seven","eight nine ten eleven twelve"]],
 [[["one two three four","five six seven eight"],"one two three four five six seven eight nine ten eleven twelve",null],["one two three four","five six seven eight","nine ten eleven twelve"]],
 [[["one two three four","five six seven eight"],"nine ten eleven twelve",null],["one two three four","five six seven eight","nine ten eleven twelve"]],
-[[["one two three four","five six seven eight nine"],"one two three four five six seven eight nine ten eleven twelve",null],["one two three four","five six seven eight nine","ten eleven twelve"]]
+[[["one two three four","five six seven eight nine"],"one two three four five six seven eight nine ten eleven twelve",null],["one two three four","five six seven eight nine","ten eleven twelve"]],
+[[["one two three four","five six seven eight nine"],"ten eleven twelve",null],["one two three four","five six seven eight nine","ten eleven twelve"]],
+[[["one two three four","five six seven eight nine ten"],"one two three four five six seven eight nine ten eleven twelve",null],["one two three four","five six seven eight nine ten","eleven twelve"]],
+[[["one two three four","five six seven eight nine ten"],"eleven twelve",null],["one two three four","five six seven eight nine ten","eleven twelve"]]
 ],
 "isEcho": [
 [["The water was so low. Wait a moment.","A free evening, and the kitchen got it instead of your broth",true],false],

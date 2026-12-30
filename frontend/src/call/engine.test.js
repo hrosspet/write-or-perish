@@ -2485,6 +2485,31 @@ describe('the sound is behind', () => {
     expect(c.turns()).toHaveLength(0);
   });
 
+  test('a noise that goes on is no slow line, neither in the silence nor while the model works', () => {
+    const states = (c, ms) => {
+      const all = new Set();
+      for (let t = 0; t < ms; t += 500) { c.wait(500); all.add(c.state()); }
+      return [...all];
+    };
+    const c = call();
+    c.say('Good evening.');
+    c.wait(400);
+    c.answer(11, 12);
+    c.speak(12, REPLY, { done: true });
+    c.wait(3000);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('sound', { since: 80 });
+    expect(states(c, 60000)).toEqual(['listening']);
+    const d = call();
+    d.say('Good evening.');
+    d.wait(400);
+    d.answer(11, 12);
+    d.send('sound', { since: 80 });
+    d.wait(RULES.NOISE_MS + 1500);
+    expect(states(d, 60000)).toEqual(['thinking']);
+    expect([c.count('over'), d.count('over')]).toEqual([0, 0]);
+  });
+
   test('Stop waits for nothing longer than ever', () => {
     const c = call();
     c.send('sound', { since: 80 });
