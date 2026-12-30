@@ -1,13 +1,16 @@
 import api from '../api';
+import { RULES } from './engine';
 import {
-  SECRET_KEPT_MS, discardRecording, endCall, endCallNow, followReply, freshSecret, letGo, sendTurn,
-  startCall, stopReply, uploadRecording,
+  SECRET_KEPT_MS, askToStart, discardRecording, endCall, endCallNow, followReply, freshSecret, letGo,
+  sendTurn, startCall, stopReply, uploadRecording,
 } from './server';
 import {
   RETRY_MS, createRecordings, sendRecording, transcribeRecording,
 } from './recordings';
 
 jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn(), delete: jest.fn() } }));
+
+const { START_AGAIN_MS, START_WITHIN_MS } = RULES;
 
 const refusal = (status, data = {}) => Object.assign(new Error('no'), { response: { status, data } });
 const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
@@ -60,6 +63,73 @@ test('a secret that comes for somebody who has signed out meanwhile is not the n
   await freshSecret('theirs');
   late({ data: { call_id: 'mine again', transcription: null } });
   expect((await mine).transcription.value).toBe('my secret');
+});
+
+describe('the start', () => {
+  const asks = (isWanted) => {
+    const got = {};
+    askToStart(5, isWanted).then((a) => { got.id = a.call_id; }, (e) => { got.error = e; });
+    return got;
+  };
+  const answer = { data: { call_id: 'a', transcription: { value: 's' } } };
+
+  test('its answer may take 20 s; one that comes later changes nothing', async () => {
+    let come;
+    api.post.mockImplementation(() => new Promise((resolve) => { come = resolve; }));
+    const got = asks();
+    await pass(START_WITHIN_MS - 100);
+    expect(got).toEqual({});
+    come(answer);
+    await flush();
+    expect(got).toEqual({ id: 'a' });
+    const late = asks();
+    await pass(START_WITHIN_MS);
+    expect(late.error.response).toBe(undefined);
+    come(answer);
+    await flush();
+    expect(late.id).toBe(undefined);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
+  test('without an answer it is asked for once more, not after a refusal', async () => {
+    api.post.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValueOnce(answer);
+    const got = asks();
+    await flush();
+    await pass(START_AGAIN_MS);
+    expect(got).toEqual({ id: 'a' });
+    api.post.mockClear();
+    api.post.mockRejectedValue(new Error('Network Error'));
+    const twice = asks();
+    await flush();
+    await pass(START_AGAIN_MS);
+    expect(twice.error.message).toBe('Network Error');
+    await pass(START_WITHIN_MS);
+    expect(api.post).toHaveBeenCalledTimes(2);
+    api.post.mockClear();
+    api.post.mockRejectedValue(refusal(429, { code: 'too_many_starts' }));
+    const refused = asks();
+    await flush();
+    expect(refused.error.response.status).toBe(429);
+    await pass(START_WITHIN_MS);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test('nor when it is over meanwhile, or the time is', async () => {
+    let isWanted = true;
+    api.post.mockRejectedValueOnce(new Error('Network Error'));
+    asks(() => isWanted);
+    await flush();
+    isWanted = false;
+    await pass(START_AGAIN_MS);
+    let fail;
+    api.post.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    asks();
+    await pass(START_WITHIN_MS - 100);
+    fail(new Error('Network Error'));
+    await flush();
+    await pass(START_AGAIN_MS);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
 });
 
 test('the running recording lets go of what was answered; that may fail', async () => {

@@ -27,6 +27,8 @@ jest.mock('./server', () => ({
   discardRecording: jest.fn(),
 }));
 jest.mock('../api', () => ({ __esModule: true, default: {} }));
+let mockIsIOS = false;
+jest.mock('../utils/isIOS', () => ({ __esModule: true, get default() { return mockIsIOS; } }));
 
 const flush = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); }; // eslint-disable-line no-await-in-loop
 const refusal = (status, data) => Object.assign(new Error('no'), { response: { status, data } });
@@ -61,7 +63,7 @@ const frames = async (samples, ms) => {
   for (let t = 0; t < ms; t += 20) {
     jest.advanceTimersByTime(20);
     // Speech is not even: a steady sound is taken for a machine.
-    const level = samples === loud ? 0.5 + 0.5 * Math.abs(Math.sin(t / 90)) : 1;
+    const level = samples !== quiet ? 0.5 + 0.5 * Math.abs(Math.sin(t / 90)) : 1;
     microphone.onFrame(samples.map((s) => s * level));
     await flush(); // eslint-disable-line no-await-in-loop
   }
@@ -211,6 +213,28 @@ test('no words in the recording: said so, and the call goes on', async () => {
   expect(over).toEqual([]);
 });
 
+// What comes back of Loore's voice from an iPhone's loudspeaker is as loud as
+// this; on a computer nothing came back, so there it is somebody.
+test.each([[true, 0], [false, 1]])('a sound of -40 dB over Loore (on an iPhone: %s) makes it quieter %s times', async (isIPhone, times) => {
+  mockIsIOS = isIPhone;
+  session.leave();
+  await begin();
+  await flush();
+  await frames(quiet, 1000);
+  await say('I had a free evening.');
+  reply({ type: 'text', replyId: 12, text: 'And then?' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 9, text: 'And then?' });
+  voice.onSounding(12);
+  voice.isSounding = () => true;
+  await frames(quiet, 1000);
+  const before = heard.samples;
+  await frames(loud.map((x) => x / 20), 600);
+  expect(voice.quieter).toHaveBeenCalledTimes(times);
+  // It is sent for its words all the same.
+  expect(heard.samples - before).toBeGreaterThan(0.6 * RATE);
+  mockIsIOS = false;
+});
+
 const answered = async () => {
   await say('I had a free evening.');
   reply({ type: 'text', replyId: 12, text: 'And then?' });
@@ -259,6 +283,32 @@ test('Stop with nothing new: no answer is asked for, and the recording is closed
     callId: 'c', session: 'rec', text: null, recording: false,
   });
   expect(left).toBe(0);
+});
+
+test('Stop as Loore begins to speak: the microphone goes off, and the answer is heard to its end', async () => {
+  await say('I had a free evening.');
+  reply({ type: 'text', replyId: 12, text: 'And then?' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 1, text: 'And then?' });
+  voice.onSounding(12);
+  jest.advanceTimersByTime(300);
+  session.stop();
+  await flush();
+  expect(microphone.close).toHaveBeenCalled();
+  expect(recorder.stop).toHaveBeenCalledTimes(1);
+  expect(voice.silence).not.toHaveBeenCalled();
+  expect(views[views.length - 1]).toMatchObject({ state: 'speaking', last: true });
+  jest.advanceTimersByTime(5000);
+  await flush();
+  expect(over).toEqual([]);
+  reply({ type: 'done', replyId: 12, text: 'And then?', speech: true });
+  voice.onHeard(12, 0);
+  await flush();
+  expect(sendTurn).toHaveBeenCalledTimes(1);
+  expect(recorder.stop).toHaveBeenCalledTimes(1);
+  expect(over).toEqual([{
+    reason: 'stopped', message: null, code: null, node: 12,
+  }]);
+  expect(endCall).toHaveBeenCalledTimes(1);
 });
 
 test('Stop, and its turn does not get through: the recording takes over, once', async () => {
@@ -339,6 +389,15 @@ test('the call does not start: the recording goes on alone, and nothing is asked
   expect(endCall).not.toHaveBeenCalled();
 });
 
+test('the start got no answer: the recording goes on alone, because the connection is slow', async () => {
+  session.leave();
+  over = [];
+  await begin({ starting: Promise.reject(new Error('Network Error')) });
+  await flush();
+  expect(over).toEqual([expect.objectContaining({ reason: 'recording', why: 'slow' })]);
+  expect(recorder.stop).not.toHaveBeenCalled();
+});
+
 test('a browser that cannot listen: the recording goes on alone', async () => {
   session.leave();
   over = [];
@@ -352,11 +411,22 @@ test('what is said before the server has answered the start goes out with its an
   over = [];
   sendTurn.mockClear();
   let start;
+  heard = { commits: [], samples: 0, again: [] };
   await begin({ starting: new Promise((resolve) => { start = resolve; }) });
   await frames(quiet, 400);
-  await say('I had a free evening.');
-  expect(sendTurn).not.toHaveBeenCalled();
+  await frames(loud, 6000);
+  await frames(quiet, 6000);
+  // All of it is given to the transcription, which keeps it.
+  expect(heard.samples).toBeGreaterThan(24000 * 6);
+  expect(heard.commits).toEqual([]);
+  expect(state()).toBe('listening');
   start(ON);
+  await flush();
+  transcription.onOnline();
+  await frames(quiet, 1500);
+  expect(heard.commits).toEqual([1]);
+  expect(sendTurn).not.toHaveBeenCalled();
+  transcription.onWords({ segment: 1, text: 'I had a free evening.', final: true, lost: false });
   await flush();
   expect(sendTurn).toHaveBeenCalledWith(
     expect.objectContaining({ call_id: 'c', text: 'I had a free evening.' }), expect.anything());

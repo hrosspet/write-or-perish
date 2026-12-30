@@ -3,6 +3,7 @@ import { FaMicrophone, FaMicrophoneSlash } from 'react-icons/fa';
 import EcgAnimation from '../components/EcgAnimation';
 import LooreTooltip from '../components/LooreTooltip';
 import CallLine from './CallLine';
+import { SLOW_START_TEXT } from './engine';
 import { tailOf } from './words';
 import './call.css';
 
@@ -30,6 +31,7 @@ const EXPLANATIONS = {
   'no-microphone': "Loore can't hear you: the microphone was disconnected, or another app is "
     + 'using it. The conversation goes on when it is back.',
   recording: 'Loore answers when you press Stop.',
+  slow: SLOW_START_TEXT,
   paused: 'Recording paused: another app took the microphone. Everything up to then is saved.',
 };
 
@@ -73,12 +75,17 @@ const stateOf = ({
  *   children    what the page shows on every screen
  */
 export default function CallScreen({
-  live, question, time, isStopping, isPaused, onStop, onResume, children,
+  live, question, time, isStopping: isPressed, isPaused, onStop, onResume, children,
 }) {
-  const state = stateOf(live, { isStopping, isPaused });
   const isLive = live.phase !== null;
+  // Stop as Loore began to speak: this answer is said to its end, and a second
+  // Stop ends that.
+  const isLast = isLive && !!(live.view && live.view.last);
+  const isStopping = isPressed && !isLast;
+  const state = stateOf(live, { isStopping, isPaused });
   const { words, loore, note, blocked } = (isLive && live.view) || {};
-  const explanation = blocked || EXPLANATIONS[state] || note;
+  const isSlow = state === 'recording' && live.alone === 'slow';
+  const explanation = blocked || EXPLANATIONS[isSlow ? 'slow' : state] || note;
   const aloud = useRef('');
   if (!NOT_ALOUD.has(state)) aloud.current = STATES[state];
   const sentence = useSentenceKey(words ? null : loore);
@@ -150,7 +157,7 @@ export default function CallScreen({
               <span className="call-mute">
                 <LooreTooltip text={muteName} describe={false} wrap>
                   <button type="button" aria-label={muteName} data-on={live.muted}
-                    disabled={isStopping} onClick={() => live.mute(!live.muted)}>
+                    disabled={isStopping || isLast} onClick={() => live.mute(!live.muted)}>
                     {live.muted ? <FaMicrophoneSlash aria-hidden="true" />
                       : <FaMicrophone aria-hidden="true" />}
                   </button>

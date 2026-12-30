@@ -84,6 +84,17 @@ test('while Stop is carried out it is not pressed twice', () => {
   expect(screen.getByRole('button', { name: 'Mute' })).toBeDisabled();
 });
 
+test('Stop as Loore began to speak: the answer goes on, nobody listens, and Stop can end it', () => {
+  show({}, { state: 'speaking', loore: 'And then?', last: true }, { isStopping: true });
+  expect(state()).toBe('Speaking');
+  expect(screen.getByText('And then?')).toHaveAttribute('data-now', 'true');
+  expect(screen.getByRole('button', { name: 'Mute' })).toBeDisabled();
+  const stop = screen.getByRole('button', { name: 'Stop' });
+  expect(stop).toHaveAttribute('aria-busy', 'false');
+  fireEvent.click(stop);
+  expect(onStop).toHaveBeenCalledTimes(1);
+});
+
 test.each([
   ['refused', 'Recording'], ['limit', 'Recording'], ['lost', 'Recording'], ['hidden', 'Recording'],
   ['until-stop', 'Listening until you press Stop'],
@@ -97,6 +108,18 @@ test.each([
     phase: null, view: null, alone, muted: true,
   }));
   expect(state()).toBe('Muted0:07');
+});
+
+test('the start got no answer: the screen says that the connection is slow, there and then only', () => {
+  const slow = 'The connection is slow. Loore answers after Stop.';
+  const { rerender } = show({ phase: null, view: null, alone: 'slow' });
+  expect(state()).toBe('Recording0:07');
+  expect(screen.getByRole('alert').textContent).toBe(slow);
+  rerender(screenOf({ phase: 'starting', view: null }));
+  expect(state()).toMatch(/^Starting/);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  rerender(screenOf({ phase: null, view: null, alone: 'refused' }));
+  expect(screen.queryByText(slow)).not.toBeInTheDocument();
 });
 
 test('another app took the microphone from the recording: one button goes on with it', () => {

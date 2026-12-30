@@ -33,18 +33,22 @@ export const RETRY_MS = [0, 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000];
 const GOOD_AFTER_MS = 30 * 1000;
 
 /**
+ *   ready                       a promise: before it nothing is opened, and
+ *                               the sound is kept
  *   getSecret()                 resolves to {value, url, since}: since when
  *                               it is known, when that was not now
  *   onWords({segment, text, final, lost})  lost: the service gave up on it
- *   onOffline(), onOnline()
+ *   onOffline(), onOnline()     onOnline also when the first one is open
  */
 export function createTranscriber({
-  getSecret, onWords, onOffline, onOnline,
+  getSecret, onWords, onOffline, onOnline, ready = null,
   clock = () => Date.now(), Socket = window.WebSocket,
 }) {
   let socket = null; // the one in use
   let opening = null; // the one being opened
   let openedAt = 0;
+  let isReady = !ready;
+  let isFirst = true;
   let isOffline = false;
   let failures = 0;
   let timer = null;
@@ -91,6 +95,15 @@ export function createTranscriber({
     onWords({ segment: segment.number, text, final: true, lost });
   };
 
+  // What was kept is sent at once, and understood one after another, about
+  // four times as fast as it was spoken: those that wait for their turn, and
+  // the rest of this one, are not late while words come.
+  const goesOn = (segment) => {
+    segments.forEach((s) => {
+      if (s.number >= segment.number && s.committedAt !== null) s.committedAt = now();
+    });
+  };
+
   // The service names a segment by its own id, in the order they were sent.
   const segmentOf = (itemId) => {
     const known = segments.find((s) => s.itemId === itemId);
@@ -109,6 +122,7 @@ export function createTranscriber({
     } else if (type.endsWith('input_audio_transcription.delta')) {
       const segment = segmentOf(message.item_id);
       if (!segment) return;
+      goesOn(segment);
       segment.text += message.delta || '';
       // Sent again after a break, a segment's words begin anew: what was
       // understood before stays until there is more.
@@ -120,7 +134,9 @@ export function createTranscriber({
       }
     } else if (type.endsWith('input_audio_transcription.completed')) {
       const segment = segmentOf(message.item_id);
-      if (segment) finished(segment, (message.transcript || '').trim());
+      if (!segment) return;
+      goesOn(segment);
+      finished(segment, (message.transcript || '').trim());
     } else if (type.endsWith('input_audio_transcription.failed')) {
       const segment = segmentOf(message.item_id);
       if (segment) finished(segment, segment.shown.trim(), true);
@@ -162,10 +178,9 @@ export function createTranscriber({
       sendSound(joined(segment.sound));
       if (segment.committed) sendCommit(segment);
     });
-    if (isOffline) {
-      isOffline = false;
-      onOnline();
-    }
+    if (isFirst || isOffline) onOnline();
+    isFirst = false;
+    isOffline = false;
   };
 
   const retry = () => {
@@ -187,7 +202,7 @@ export function createTranscriber({
   };
 
   async function connect() {
-    if (closed || opening) return;
+    if (closed || opening || !isReady) return;
     const attempt = { cancelled: false };
     opening = attempt;
     const giveUp = () => {
@@ -249,7 +264,8 @@ export function createTranscriber({
   window.addEventListener('offline', networkLost);
   window.addEventListener('online', networkBack);
 
-  connect();
+  if (ready) ready.then(() => { isReady = true; connect(); }, () => {});
+  else connect();
 
   return {
     // Before the current segment's own sound: *samples*, sent before already,

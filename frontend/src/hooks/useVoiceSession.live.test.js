@@ -146,6 +146,34 @@ test('a browser that can\'t listen live records', async () => {
   expect(mockStreaming.stopStreaming).toHaveBeenCalled();
 });
 
+test('the start is answered late: "Starting" until then, and an answer to an earlier press is nobody\'s', async () => {
+  const answers = [];
+  mockPost.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+  const result = await recording();
+  expect(result.current.liveCall.phase).toBe('starting');
+  // Stop, and Record again.
+  act(() => result.current.handleStop());
+  expect(mockSession.stop).toHaveBeenCalled();
+  isOver({ reason: 'recording', why: 'finalize' });
+  act(() => result.current.handleStart());
+  await flush();
+  expect(result.current.liveCall.phase).toBe('starting');
+  answers[0](STARTED);
+  await flush();
+  expect(result.current.liveCall.phase).toBe('starting');
+  answers[1](STARTED);
+  await flush();
+  expect(result.current.liveCall.phase).toBe('live');
+});
+
+test('the start gets no answer: the recording goes on, and the page knows why', async () => {
+  mockPost.mockReturnValue(new Promise(() => {}));
+  const result = await recording();
+  isOver({ reason: 'recording', why: 'slow' });
+  expect(result.current.liveCall).toMatchObject({ phase: null, alone: 'slow' });
+  expect(mockStreaming.along.goOn).toHaveBeenCalledTimes(1);
+});
+
 test('refused by the server (spending, AI usage, a waiting change): no conversation is left open', async () => {
   records = false;
   const result = await recording();

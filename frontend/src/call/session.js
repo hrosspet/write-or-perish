@@ -6,6 +6,7 @@
 // microphone is the recording's, and whatever happens to the call, the
 // recording has what was said since the last answer.
 
+import isIOS from '../utils/isIOS';
 import { createEngine } from './engine';
 import {
   isBlocked, listenTo, microphoneText, whenAllowed,
@@ -81,6 +82,10 @@ export function createSession({
   const wave = createWave();
   const recordings = createRecordings();
   const detector = createVoiceDetector();
+  // A browser can't say where its sound comes out. On an iPhone or iPad it is
+  // most likely the loudspeaker, which leaks from the first sentence on; with a
+  // headset that is soon forgotten. On a computer nothing came back.
+  detector.leaks(isIOS);
   const gate = createGate();
   const meter = createLevelMeter();
   const toneOf = createToneMeter();
@@ -130,8 +135,16 @@ export function createSession({
 
   const goOnAlone = (why, atOnce = false) => dispatch({ type: 'plain', why, atOnce });
 
-  const start = starting.then((started) => { callId = started.call_id; return started; });
-  start.catch(() => goOnAlone('refused', true));
+  // Whether the engine was told that there is no transcription (yet).
+  let isOffline = false;
+  const start = starting.then((started) => {
+    callId = started.call_id;
+    // From now on it is a connection like any other that is not there.
+    if (isOffline && !over) dispatch({ type: 'offline' });
+    return started;
+  });
+  // Without an answer the connection was too slow, or gone.
+  start.catch((error) => goOnAlone(error && error.response ? 'refused' : 'slow', true));
 
   // Without a secret there is no live transcription, now or in a minute.
   const isRefused = (error) => !mayPass(error)
@@ -150,10 +163,18 @@ export function createSession({
   };
 
   const transcriber = createTranscriber({
+    ready: start,
     getSecret,
     onWords: (words) => dispatch({ type: 'words', ...words }),
-    onOffline: () => dispatch({ type: 'offline' }),
-    onOnline: () => dispatch({ type: 'online' }),
+    onOffline: () => {
+      isOffline = true;
+      dispatch({ type: 'offline' });
+    },
+    onOnline: () => {
+      if (!isOffline) return;
+      isOffline = false;
+      dispatch({ type: 'online' });
+    },
   });
 
   // Events that come while commands are carried out wait their turn.
@@ -314,10 +335,11 @@ export function createSession({
       case 'louder': player.louder(); break;
       case 'silence': player.silence(); break;
       case 'stop': stopReply(command.replyId, command.heard, command.ended); break;
+      case 'deaf': stopHearing(); break;
       case 'recording': keepRecording(command); break;
       case 'passed': passed(command); break;
       case 'lessSensitive': detector.lessSensitive(); break;
-      case 'asSensitive': detector.asSensitive(); break;
+      // asSensitive: the detector forgets the leak by itself.
       case 'finish': finish(command); break;
       case 'over': handOver(command); break;
       default:
@@ -580,6 +602,11 @@ export function createSession({
       } catch (error) {
         goOnAlone('refused', true);
         return;
+      }
+      // The server has not answered yet: what is said is kept until then.
+      if (callId === null && !over) {
+        isOffline = true;
+        dispatch({ type: 'offline', starting: true });
       }
       // Not started by the press, or interrupted before anybody listened
       // for it: no event comes of that, and nothing would be heard.

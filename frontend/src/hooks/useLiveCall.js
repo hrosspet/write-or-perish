@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SOUND, canListen } from '../call/microphone';
 import { closeSound, unlockSound } from '../call/press';
-import { startCall } from '../call/server';
+import { askToStart } from '../call/server';
 import { createSession } from '../call/session';
-
-// INTRODUCED HEURISTIC: a server that takes longer to answer the start has
-// not started the call. The recording has gone on from the press on.
-const START_MS = 5000;
 
 const OFF = {
   phase: null, view: null, wave: null, alone: null,
 };
-
-const tooLate = (ms) => new Promise((_, reject) => {
-  setTimeout(() => reject(new Error('The call did not start in time')), ms);
-});
 
 /**
  * The live conversation of a recording on the Voice page (docs/LIVE-CALL.md).
@@ -24,7 +16,7 @@ const tooLate = (ms) => new Promise((_, reject) => {
  *   view    what the engine shows: state, words, loore, note
  *   wave    the sound of whoever speaks, for the line (call/CallLine)
  *   alone   why the recording goes on without the call, or null: refused
- *           (it did not start), until-stop (the person asked Loore only to
+ *           (it did not start), slow (the start got no answer), until-stop (the person asked Loore only to
  *           listen), limit, lost, hidden
  *   muted
  * In the press on Record: press(nodeId) unlocks the sound and asks the
@@ -44,6 +36,7 @@ export function useLiveCall({
     craftMode, onNode, onOver, onLeft, onGone,
   };
   const pressRef = useRef(null); // {context, starting}, until it records
+  const pressedRef = useRef(null); // the same, until its call is over
   const sessionRef = useRef(null);
   const goneRef = useRef(false);
 
@@ -54,9 +47,12 @@ export function useLiveCall({
       setCall({ ...OFF, alone: 'refused' });
       return null;
     }
-    const starting = Promise.race([startCall(nodeId), tooLate(START_MS)]);
+    const pressed = { context };
+    const starting = askToStart(nodeId, () => pressedRef.current === pressed);
     starting.catch(() => {}); // it may be refused before it is waited for
-    pressRef.current = { context, starting };
+    Object.assign(pressed, { starting });
+    pressRef.current = pressed;
+    pressedRef.current = pressed;
     setCall({ ...OFF, phase: 'starting' });
     return SOUND;
   }, []);
@@ -87,6 +83,7 @@ export function useLiveCall({
       onOver: (how) => {
         if (sessionRef.current !== session) return;
         sessionRef.current = null;
+        pressedRef.current = null;
         const isAlone = how.reason === 'recording' && how.why !== 'finalize';
         setCall(isAlone ? { ...OFF, alone: how.why } : OFF);
         callbacks.current.onOver(how);
@@ -97,6 +94,7 @@ export function useLiveCall({
     sessionRef.current = session;
     pressed.starting.then(() => {
       started = true;
+      if (sessionRef.current !== session) return; // it was over before
       setCall((now) => (now.phase === 'starting' ? { ...now, phase: 'live' } : now));
     }, () => {});
     session.open();
@@ -107,6 +105,7 @@ export function useLiveCall({
   const reset = useCallback(() => {
     if (pressRef.current) closeSound(pressRef.current.context);
     pressRef.current = null;
+    pressedRef.current = null;
     const session = sessionRef.current;
     sessionRef.current = null;
     if (session) session.leave();

@@ -47,6 +47,25 @@ Three rules on the same sounds, 23 December 2026: two recordings of a desk where
 
 The words are those the transcription wrote on the day of the recording, when every one of these sounds was sent. A word that is made of a knock while Loore is silent becomes an entry, and Loore answers it. It would still have happened once in these 173 s; "Mute" is there for work at the desk.
 
+### Loore's own voice in the microphone
+
+Measured on an iPhone 11 with its loudspeaker (the app, 29 December 2026, one level a second): while Loore speaks, the system's echo cancellation turns the microphone about 20 dB below the quiet room (from -75 to -96 dB), and what leaks of Loore's voice comes in bursts of -40 to -55 dB between. The person's own voice was -22 to -33. The page learned the room all the time, took -96 for the room, and every burst for somebody speaking: Loore got quieter although nobody made a sound. Safari on an iPhone most likely uses the same echo cancellation (not measured). So:
+
+- The room is learned only while Loore is silent, from half a second after its voice on. While Loore speaks, and for that half second, a sound is compared with the lower of the learned room and the quietest of the last 3 s: a fan may stop, a noise may come and go, the microphone may be turned down, and a word has to be sent all the same.
+- How loud Loore's voice comes back is learned, too (the leak): its loudest part, up by at most 5 dB a second of its voice, down by 0.3. On an iPhone or iPad it begins at -35 dB, elsewhere at nothing: with -35 a computer would have noticed only 12 of the 28 voices below. A page can't know whether a headset is connected; with one the -35 falls only by those 0.3 dB a second, and until then a soft voice stops Loore by its words.
+- Only a sound 7 dB above the leak, for three frames of its tone, makes Loore quieter or wait, and that lasts while it is 3 dB above it. **What is sent for its words does not depend on the leak:** a soft "stop" still ends the answer, by its word, about a second later.
+- When a sound that made Loore quieter was its own words, or, from the second time on, held no word (`lessSensitive`), the leak goes up by 5 dB, at most to that sound, and never above -30. A person's "mhm" changes nothing, nor do Loore's own words that did not make it quieter.
+
+| The same sounds through the detector, before / after | |
+|---|---|
+| the iPhone's quiet room, 75 s of Loore's voice: times it got quieter | 18 / 0 |
+| the iPhone with a noise in the room, 21 s | 0 / 0 |
+| a computer: 24 real recordings of the page's sound (23 December, 41 minutes): voices that made Loore quieter | 28 / the same 28, 26 of them in the same 20 ms, one 20 ms later, one earlier |
+| a computer, a noise of 2 s or a fan that stops while Loore speaks: of 16 words after it (eight synthetic voices), sent | 15 / 15 (14 / 14 right after Loore's voice) |
+| made levels, a voice over Loore 18 to 40 dB above the room: until Loore gets quieter | 140 to 180 ms / 140 to 180 ms, also the tenth time |
+
+The iPhone's levels are played as made syllables, four a second. On an iPhone a person has to reach about -28 dB before Loore's first answer to make it quieter, after three answers about -33. Not tried: Safari on a real iPhone, a headset there, an Android phone's browser (it begins with no leak, as a computer does, and learns).
+
 ## The rules of the conversation
 
 1. **A pause is a question, not the end.** At a pause of 0.6 s, or 0.35 s when the words so far end a sentence, Loore sends what was said and starts a reply. As long as its voice has not begun, the person can go on: the reply is dropped, the new words join the same entry, and the whole is sent again at the next pause. So a person has about 3 s to think without being cut off, and nobody waits longer for it.
@@ -62,7 +81,8 @@ The words are those the transcription wrote on the day of the recording, when ev
 What Stop does depends on what is unanswered:
 
 - **Something was said that Loore has not begun to answer aloud**, also in the middle of a sentence: the page waits up to 2 s for the last words and sends one final turn. Its answer is the usual Voice reply: usual effort, every tool, proposals. The page follows it as the reply after a recording ("Thinking", playback, proposals), and then shows Record again, which is live again. The final turn takes the place of a reply that was still being made and was not heard, so there are never two replies to the same words.
-- **Loore is speaking, or nothing new was said after its answer:** the voice stops, nothing is sent, and the page shows Record.
+- **Loore has just begun to speak:** less than 1 s of the answer was heard (`STOP_HEARD_MS`, an introduced number, not measured). The person was still waiting for it when they pressed, and Stop means "answer now". So the microphone goes off, this answer is said to its end, and no other is made. Then it is as after any Stop: a promised change is prepared, a sound that the transcription never told of is the recording's, else the page shows Record. What they had said before Stop still counts: a word in it ends the answer, as always, and gets the usual reply. Meanwhile the page says "Speaking", Mute is off, and Stop pressed again (1 s or more after the first time) means silence. When the page can't speak any more (a phone call, a locked phone), it ends at once.
+- **Loore is speaking since 1 s or more, or nothing new was said after its answer:** the voice stops, nothing is sent, and the page shows Record.
 - **Something may have been said that live has no word of:** the recording is used, see the next paragraph.
 - **Loore promised a change** (see below) and nothing new was said: Stop asks for the reply that prepares it, under the answer with the promise.
 
@@ -105,7 +125,13 @@ The place is `Node.heard_chars`, moved to the nearest border between two words. 
 
 ## When live can't start, or breaks
 
-The press on Record always starts the usual recording. The call listens to the same microphone. So where live can't go on, the recording does, with the state "Recording" and without an error: no sound access for live in this browser, no answer to the start within 5 s, no transcription secret, too many starts, the transcription gone for 20 s, the live time of the first reflection used up. The page says "Loore answers when you press Stop."; Loore finishes what it is saying first.
+The press on Record always starts the usual recording. The call listens to the same microphone. So where live can't go on, the recording does, with the state "Recording" and without an error: no sound access for live in this browser, no answer to the start within 20 s, no transcription secret, too many starts, the transcription gone for 20 s, the live time of the first reflection used up. The page says "Loore answers when you press Stop."; Loore finishes what it is saying first. Only when the start got no answer it says why instead: "The connection is slow. Loore answers after Stop." (Peter's words, 30 December 2026; `SLOW_START_TEXT`, the reason `slow`).
+
+**A slow connection at the start.** On a full connection a packet can take 3 s, and the start several times that. So its answer may take 20 s from the press on (`START_WITHIN_MS`, an introduced number; it was 5 s until 30 December 2026). A request that got no answer at all is made once more, 1 s later (`START_AGAIN_MS`, introduced) and within the 20 s. A refusal ends the waiting at once. Until the answer the state is "Starting", and what is said is kept, in one piece with its pauses: nothing is cut, sent or called lost. With the answer all of it goes to the transcription and is answered as one entry. Stop meanwhile gives it to the recording, and an answer that comes after that, or after the 20 s, changes nothing.
+
+- The engine hears of it as `offline {starting: true}` when the call opens, `offline` when the start is answered, `online` when the first connection is open.
+- 20 s of sound are understood for about 5.5 s (3.7 times as fast as they were spoken). So the rules that take a missing word for a lost one, a dead connection or a noise count from the last word that came, for this sound and for what is said behind it; for all later sound they are as they were. The sound is about 1.3 MB; on a connection so full that no word comes for 2.5 s, the words of this entry come from its recording.
+- The transcription's own 10 s for opening a connection begin with the answer.
 
 What refuses a recording refuses this one too, with today's screens and the refusals read aloud: AI usage None, spending, a waiting approval, a thread that is too long.
 
@@ -190,7 +216,7 @@ The Voice page. `/call` and `/call?node=<id>` lead there.
 - `frontend/src/call/engine.js`: the rules above as a pure state machine: events in (sound, silence, words, reply parts, played), commands out (send turn, drop, duck, stop, play). No browser objects, so every rule has a test.
 - `frontend/src/call/microphone.js` with a worklet in `public/`: echo cancellation, noise suppression and gain control on; 24 kHz mono 16-bit. `voice.js` finds the voice from the energy against the room's own level, and from its tone: whether a frame of 20 ms repeats itself at the pitch of a voice (45 to 400 Hz).
   - *While Loore is silent* a voice has a tone in 3 of the last 12 frames, not more than 15 dB below the loudest of them, because what rings after a knock fades and the tone of a voice is its loudest part. Without a tone it is one when 42 of the last 60 frames are loud: a whisper, but also fast typing close to the microphone.
-  - *Over Loore's voice* any 3 tones and any whisper are sent, because a word that is missed there can't stop it. Only 5 clear tones of 12 are surely a voice and make Loore quieter, or wait.
+  - *Over Loore's voice* any 3 tones and any whisper are sent, because a word that is missed there can't stop it. Only 5 clear tones of 12, three of them louder than what leaks of Loore's own voice, are surely a voice and make Loore quieter, or wait.
   - Sound is sent from 0.4 s before the first sound of a voice until 0.5 s after its last one. A voice is known a while after it began, a whisper almost a second; so the last 4.4 s are kept, and a whisper's first words are sent too.
 - `frontend/src/call/transcriber.js`: WebSocket to OpenAI with the short-lived secret, protocols `realtime` and `openai-insecure-api-key.<secret>`, `?intent=transcription`; commits at a pause of 0.3 s; words by `item_id`; when the person goes on in the same entry, up to 4 s of the sound before the pause are sent again with the new sound as one item, whose text replaces both, so that a breath doesn't cut a sentence in two (the seconds sent again are counted; in the simulated calls it doubled the sound sent and brought sentences in pieces from 36 % down to 6 %); reconnects with a fresh secret.
 - `frontend/src/call/player.js`: plays the parts without a gap, volume down within 50 ms, waits and goes on, knows how many characters were heard.

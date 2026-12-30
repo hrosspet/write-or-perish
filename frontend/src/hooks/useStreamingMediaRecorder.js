@@ -108,6 +108,7 @@ export function useStreamingMediaRecorder({
   const replacingRef = useRef(null);
   const replacementsRef = useRef(0);
   const unmountedRef = useRef(false);
+  const stoppingRef = useRef(null); // The last stop (stopRecording)
 
   // Mark the recording as held without the person's doing. The
   // onInterruption callback fires once per interruption episode (mute and
@@ -192,6 +193,7 @@ export function useStreamingMediaRecorder({
     pendingResumeRef.current = false;
     mutedRef.current = false;
     cuttingRef.current = null;
+    stoppingRef.current = null;
     setInterrupted(false);
     setMediaBlob(null);
     setMediaUrl('');
@@ -663,6 +665,11 @@ export function useStreamingMediaRecorder({
     rec.ondataavailable = null;
     rec.onstop = null;
     rec.onerror = null;
+    // Its last sound won't come any more: nobody is to wait for it.
+    if (stopResolveRef.current) {
+      stopResolveRef.current();
+      stopResolveRef.current = null;
+    }
     try {
       if (rec.state !== 'inactive') rec.stop();
     } catch (e) { /* already dead */ }
@@ -825,7 +832,7 @@ export function useStreamingMediaRecorder({
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [resumeRecording]);
 
-  const stopRecording = useCallback(async () => {
+  const stopNow = useCallback(async () => {
     if (cuttingRef.current) await cuttingRef.current;
     const state = recorderRef.current?.state;
     if (recorderRef.current && (state === 'recording' || state === 'paused')) {
@@ -867,6 +874,16 @@ export function useStreamingMediaRecorder({
     }
     return Promise.resolve();
   }, [finish]);
+
+  // A live conversation stops the recorder, and then the recording that has to
+  // answer does: that one waits for the same last sound, or its count of the
+  // chunks would miss it, and the server would refuse it.
+  const stopRecording = useCallback(() => {
+    const before = stoppingRef.current;
+    const stopping = before ? before.then(stopNow) : stopNow();
+    stoppingRef.current = stopping;
+    return stopping;
+  }, [stopNow]);
 
   // What a live conversation needs of the recording that runs along with it
   // (useStreamingTranscription, `along`).
