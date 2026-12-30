@@ -21,6 +21,7 @@ const WORD_MS = WORD_FRAMES * FRAME_MS;
 const HEARD_FRAMES = 12; // of a word; with fewer it is not understood
 const MARK = 32001; // the next sample is a word's number
 const CHUNK_MS = 15000; // of the running recording
+const TAPE_BYTES = 16; // and its size for each ms (measured in Chrome)
 
 // Always the same numbers for the same seed.
 function randomFrom(seed) {
@@ -620,7 +621,7 @@ export async function simulateCall(seed, options = {}) {
   };
   const cutTape = () => {
     if (tape.since) {
-      tape.uploads.push(upload(tape.next, tape.frames, tape.since * 8));
+      tape.uploads.push(upload(tape.next, tape.frames, tape.since * TAPE_BYTES));
       tape.next += 1;
     }
     Object.assign(tape, { frames: [], since: 0 });

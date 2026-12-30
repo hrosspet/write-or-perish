@@ -15,10 +15,16 @@ jest.mock('./microphone', () => ({
 jest.mock('./player', () => ({ createPlayer: jest.fn() }));
 jest.mock('./server', () => ({ ...jest.requireActual('./server'), uploadRecording: jest.fn() }));
 jest.mock('./timing', () => ({ createTiming: () => ({ start() {}, answered() {}, mark() {} }) }));
+// A file of Opus is a tenth of a WAV (measured in Chrome). BIG=1: a browser that
+// can't make one.
+jest.mock('./webm', () => ({
+  opusOf: async (samples) => (process.env.BIG ? null
+    : { samples, size: samples.byteLength / 10, type: 'audio/webm' }),
+}));
 jest.mock('./pcm', () => ({
   ...jest.requireActual('./pcm'),
   halved: (samples) => samples,
-  wavOf: (samples) => ({ samples, size: samples.byteLength }),
+  wavOf: (samples, rate) => ({ samples, size: samples.byteLength * (rate / 24000) }),
 }));
 
 const { env } = process;

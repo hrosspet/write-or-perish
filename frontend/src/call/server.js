@@ -186,7 +186,7 @@ export const uploadRecording = ({
 }) => {
   const form = new FormData();
   form.append('call_id', callId);
-  form.append('audio_file', file, 'entry.wav');
+  form.append('audio_file', file, file.type === 'audio/webm' ? 'entry.webm' : 'entry.wav');
   if (transcribe && !reply) form.append('reply', '0');
   if (transcribe && silent) form.append('silent', '1');
   return api.post(

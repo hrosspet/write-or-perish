@@ -7,7 +7,7 @@
 // recording has what was said since the last answer.
 
 import isIOS from '../utils/isIOS';
-import { createEngine } from './engine';
+import { RULES, createEngine } from './engine';
 import {
   isBlocked, listenTo, microphoneText, whenAllowed,
 } from './microphone';
@@ -30,6 +30,7 @@ const TICK_FRAMES = 5; // a tick with every fifth frame: ten a second
 const TICK_MS = 250; // and without frames (no microphone), from a timer
 const MICROPHONE_AGAIN_MS = 3000;
 const SOUND_STARTS_MS = 1000;
+const BEHIND_AGAIN_MS = 500;
 const END_RETRY_MS = [1000, 3000, 8000, 20000];
 // So long the end waits for the recording's last sound to arrive, and for the
 // answered part to be let go of.
@@ -206,7 +207,7 @@ export function createSession({
     if (final) finalKey = key;
     timing.start(key, pausedAt);
     // Taken now: the call may end meanwhile and let go of the sound.
-    const file = command.missing ? recordings.fileOf(command.segments) : null;
+    const sound = command.missing ? recordings.soundOf(command.segments) : null;
     const seconds = transcriber.takeSeconds();
     try { await start; } catch (error) { return; } // the recording goes on
     let answer = await sendTurn({
@@ -230,7 +231,7 @@ export function createSession({
     });
     if (command.missing && !answer.refused) {
       dispatch({ type: 'taken', key });
-      answer = await fromRecording(command, answer, file);
+      answer = await fromRecording(command, answer, sound);
     }
     if (answer.refused) {
       dispatch({
@@ -248,10 +249,10 @@ export function createSession({
   }
 
   // The transcription broke down: the words come from the recording.
-  async function fromRecording(command, { entryId }, file) {
+  async function fromRecording(command, { entryId }, sound) {
     const heard = await transcribeRecording({
-      callId, entryId, file, silent: command.silent,
-    }, { wantsReply: () => !over });
+      callId, entryId, sound, silent: command.silent,
+    }, { wantsReply: () => !over, isSlow: isBehind() });
     if (heard.text) attached[entryId] = String(command.segments);
     if (heard.replyId) {
       return {
@@ -265,9 +266,18 @@ export function createSession({
     };
   }
 
+  // An entry's own recording is not needed before the live sound is through:
+  // on a slow line it would hold up the words.
+  const isBehind = () => !over && transcriber.behind() > RULES.BEHIND_MS;
+  const isThrough = async () => {
+    const isSlow = isBehind();
+    while (isBehind()) await wait(BEHIND_AGAIN_MS); // eslint-disable-line no-await-in-loop
+    return isSlow;
+  };
+
   const keepRecording = ({ entryId, segments }) => {
     saved[entryId] = attached[entryId] === String(segments) ? Promise.resolve(true)
-      : sendRecording({ callId, entryId, file: recordings.fileOf(segments) });
+      : sendRecording({ callId, entryId, sound: recordings.soundOf(segments) }, { isThrough });
     recordings.forget(segments);
   };
 

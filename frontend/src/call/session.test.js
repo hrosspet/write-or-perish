@@ -45,6 +45,7 @@ let context;
 let recorder; // the recording that runs along
 let recorded; // the number of its next chunk
 let left;
+let behind; // how far the live sound is behind
 
 const ON = { call_id: 'c', parent_id: 5, transcription: { value: 's', url: 'wss://x' } };
 const begin = (more = {}) => {
@@ -82,6 +83,7 @@ beforeEach(async () => {
   views = [];
   over = [];
   left = 0;
+  behind = 0;
   recorded = 0;
   [sendTurn, stopReply, endCall, endCallNow, sendRecording, transcribeRecording, followReply,
     letGo, freshSecret, discardRecording].forEach((f) => f.mockReset());
@@ -110,7 +112,7 @@ beforeEach(async () => {
     return {
       append: (s) => { heard.samples += s.length; }, commit: (n) => heard.commits.push(n),
       again: (n, s) => heard.again.push([n, s.length]),
-      tick() {}, behind: () => 0, takeSeconds: () => 1.5, close: jest.fn(),
+      tick() {}, behind: () => behind, takeSeconds: () => 1.5, close: jest.fn(),
     };
   });
   listenTo.mockImplementation((_, stream, options) => {
@@ -149,7 +151,7 @@ test('a pause sends the words, the reply is played, and the recording follows it
   voice.onHeard(12, 0);
   expect(sendRecording).toHaveBeenCalledTimes(1);
   expect(sendRecording.mock.calls[0][0]).toMatchObject({ callId: 'c', entryId: 11 });
-  expect(sendRecording.mock.calls[0][0].file.size).toBeGreaterThan(44);
+  expect(sendRecording.mock.calls[0][0].sound.length).toBeGreaterThan(0);
   // And once that is saved, the running one lets go of it.
   await flush();
   expect(letGo).toHaveBeenCalledWith({
@@ -267,7 +269,28 @@ test('Stop in the middle of a sentence: one request with all of it, and its answ
   expect(endCall).not.toHaveBeenCalled();
   expect(voice.close).toHaveBeenCalled();
   // Its own recording follows.
-  expect(sendRecording).toHaveBeenLastCalledWith(expect.objectContaining({ entryId: 13 }));
+  expect(sendRecording.mock.calls.pop()[0]).toMatchObject({ entryId: 13 });
+});
+
+test('on a slow line an entry\'s own recording waits for the live sound', async () => {
+  await answered();
+  const [, { isThrough }] = sendRecording.mock.calls[0];
+  expect(await isThrough()).toBe(false);
+  behind = 3000;
+  let isSlow = null;
+  isThrough().then((slow) => { isSlow = slow; });
+  await frames(quiet, 1000);
+  expect(isSlow).toBe(null);
+  behind = 200;
+  await frames(quiet, 600);
+  expect(isSlow).toBe(true);
+  // Nor is it kept back when the conversation is over.
+  behind = 3000;
+  isSlow = null;
+  isThrough().then((slow) => { isSlow = slow; });
+  session.stop();
+  await frames(quiet, 600);
+  expect(isSlow).toBe(true);
 });
 
 test('Stop with nothing new: no answer is asked for, and the recording is closed', async () => {
