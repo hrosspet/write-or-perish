@@ -2452,6 +2452,39 @@ describe('the sound is behind', () => {
     expect([c.count('over'), c.count('finish')]).toEqual([0, 0]);
   });
 
+  test('only the transcription is gone: an answer that is being made is heard first', () => {
+    const isHeardFirst = (c) => {
+      expect([c.count('over'), c.count('stop')]).toEqual([0, 0]);
+      c.speak(12, REPLY, { done: true });
+      c.wait(3000);
+      expect([c.count('begin'), c.count('over')]).toEqual([1, 0]);
+      c.send('heard', { replyId: 12, index: 0 });
+      expect(c.last('over')).toMatchObject({ reason: 'recording', parentId: 12 });
+    };
+    // The model looks something up.
+    const c = call({ parentId: 5 });
+    c.say('Good evening.');
+    c.wait(400);
+    c.answer(11, 12);
+    c.wait(1000);
+    c.send('offline');
+    c.wait(40000);
+    isHeardFirst(c);
+    // They speak for long, and the words come from the recording.
+    const d = call({ parentId: 5 });
+    d.send('offline');
+    d.send('sound', { since: 80 });
+    d.wait(16000);
+    d.send('silence', { since: 0 });
+    d.wait(3000);
+    expect(d.last('turn')).toMatchObject({ missing: true });
+    d.send('answered', {
+      key: d.last('turn').key, entryId: 11, replyId: 12, text: 'I had a free evening.',
+    });
+    d.wait(RULES.BEHIND_TOO_FAR_MS - 16000);
+    isHeardFirst(d);
+  });
+
   test('so does it when somebody has waited half a minute for the line in all', () => {
     // *exchanges*: how long each answer takes to be on its way, in ms.
     const waits = (each, { isHeard = false } = {}) => {
