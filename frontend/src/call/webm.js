@@ -7,6 +7,9 @@
 export const BITS_A_SECOND = 32000;
 const CLUSTER_MS = 10000;
 const FRAMES_AT_ONCE = 24000; // samples given to the encoder in one piece
+// INTRODUCED HEURISTIC: an encoder that is not done after this, and a tenth of
+// the sound's length, is given up (measured: 8 ms for a second of sound).
+export const ENCODED_WITHIN_MS = 5000;
 
 // ── WebM ─────────────────────────────────────────────────────────────────
 
@@ -91,6 +94,7 @@ export function webmOf(packets, { ms, head }) {
 
 // ── Opus ─────────────────────────────────────────────────────────────────
 
+const isOpusHead = (bytes) => String.fromCharCode(...bytes.slice(0, 8)) === 'OpusHead';
 const opusHead = (rate) => {
   const head = new DataView(new ArrayBuffer(19));
   bytesOf('OpusHead').forEach((byte, i) => head.setUint8(i, byte));
@@ -101,31 +105,34 @@ const opusHead = (rate) => {
   return new Uint8Array(head.buffer);
 };
 
-// The sound as such a file; null where the browser can't (it has no encoder, or
-// not for Opus).
-export async function opusOf(samples, rate) {
+async function encode(samples, rate, onEncoder) {
   const { AudioEncoder, AudioData } = window;
   if (!AudioEncoder || !AudioData || !samples.length) return null;
   const config = {
     codec: 'opus', sampleRate: rate, numberOfChannels: 1, bitrate: BITS_A_SECOND,
   };
-  let encoder = null;
   try {
     const { supported } = await AudioEncoder.isConfigSupported(config);
     if (!supported) return null;
     const packets = [];
     let head = null;
     let failed = null;
-    encoder = new AudioEncoder({
+    const encoder = new AudioEncoder({
       output: (chunk, about) => {
         const { description } = (about && about.decoderConfig) || {};
-        if (description && !head) head = new Uint8Array(description.slice ? description.slice(0) : description);
+        if (description && !head) {
+          const bytes = ArrayBuffer.isView(description)
+            ? new Uint8Array(description.buffer, description.byteOffset, description.byteLength)
+            : new Uint8Array(description);
+          if (isOpusHead(bytes)) head = bytes.slice();
+        }
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
         packets.push({ at: Math.max(0, chunk.timestamp / 1000), data });
       },
       error: (error) => { failed = error; },
     });
+    onEncoder(encoder);
     encoder.configure(config);
     for (let i = 0; i < samples.length; i += FRAMES_AT_ONCE) {
       const data = samples.slice(i, i + FRAMES_AT_ONCE);
@@ -142,7 +149,24 @@ export async function opusOf(samples, rate) {
   } catch (error) {
     console.warn('[call] a recording could not be made smaller', error && error.name);
     return null;
-  } finally {
-    try { if (encoder && encoder.state !== 'closed') encoder.close(); } catch (e) { /* closed */ }
   }
+}
+
+// The sound as such a file; null where the browser can't (it has no encoder, or
+// not for Opus), or is not done in time.
+export async function opusOf(samples, rate) {
+  let timer = null;
+  let encoder = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      console.warn('[call] the encoder did not answer');
+      resolve(null);
+    }, ENCODED_WITHIN_MS + (samples.length / rate) * 100);
+  });
+  const file = await Promise.race([
+    encode(samples, rate, (one) => { encoder = one; }), late,
+  ]);
+  clearTimeout(timer);
+  try { if (encoder && encoder.state !== 'closed') encoder.close(); } catch (e) { /* closed */ }
+  return file;
 }

@@ -1,4 +1,6 @@
-import { BITS_A_SECOND, opusOf, webmOf } from './webm';
+import {
+  BITS_A_SECOND, ENCODED_WITHIN_MS, opusOf, webmOf,
+} from './webm';
 
 const bytesOf = (blob) => new Promise((resolve) => {
   const reader = new FileReader();
@@ -55,9 +57,13 @@ test('a WebM file: how long it is, the codec, and every packet at its time', asy
 describe('with the browser\'s encoder', () => {
   let given;
   let fails;
+  let description;
+  let encoders;
   beforeEach(() => {
     given = [];
     fails = false;
+    description = HEAD.buffer;
+    encoders = [];
     window.AudioData = class {
       constructor(init) { Object.assign(this, init); }
 
@@ -66,18 +72,22 @@ describe('with the browser\'s encoder', () => {
     window.AudioEncoder = class {
       static isConfigSupported = jest.fn(async (config) => ({ supported: config.codec === 'opus' }));
 
-      constructor(told) { Object.assign(this, { told, state: 'unconfigured' }); }
+      constructor(told) {
+        Object.assign(this, { told, state: 'unconfigured' });
+        encoders.push(this);
+      }
 
       configure(config) { this.config = config; this.state = 'configured'; }
 
       encode(piece) { given.push(piece); }
 
       async flush() {
+        if (fails === 'never') await new Promise(() => {});
         if (fails) throw new DOMException('no', 'EncodingError');
         const data = Uint8Array.of(1, 2, 3);
         this.told.output({
           timestamp: 0, byteLength: 3, copyTo: (to) => to.set(data),
-        }, { decoderConfig: { description: HEAD.buffer } });
+        }, { decoderConfig: { description } });
       }
 
       close() { this.state = 'closed'; }
@@ -96,6 +106,40 @@ describe('with the browser\'s encoder', () => {
     expect(given.flatMap((piece) => [...piece.data])).toEqual([...samples]);
     const file = read(await bytesOf(blob));
     expect(inside(file, '18538067', '1f43b675', 'a3').slice(4)).toEqual([1, 2, 3]);
+  });
+
+  test('the header is the codec\'s own, or made here when that is something else', async () => {
+    const headOf = async () => inside(read(await bytesOf(await opusOf(new Int16Array(10), 24000))),
+      '18538067', '1654ae6b', 'ae', '63a2');
+    expect(await headOf()).toEqual([...HEAD]);
+    description = new Uint8Array(19).buffer;
+    const own = await headOf();
+    expect(own).toHaveLength(19);
+    expect(String.fromCharCode(...own.slice(0, 8))).toBe('OpusHead');
+    expect(own.slice(8, 16)).toEqual([1, 1, 0x38, 1, 0xC0, 0x5D, 0, 0]); // 1 channel, skip 312, 24000 Hz
+    expect(encoders.map((one) => one.state)).toEqual(['closed', 'closed']);
+  });
+
+  test('an encoder that never answers is given up: a recording must not wait for it', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fails = 'never';
+      let file;
+      opusOf(new Int16Array(24000), 24000).then((one) => { file = one; });
+      const settled = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); }; // eslint-disable-line no-await-in-loop
+      await settled();
+      jest.advanceTimersByTime(ENCODED_WITHIN_MS);
+      await settled();
+      expect(file).toBe(undefined);
+      jest.advanceTimersByTime(101);
+      await settled();
+      expect(file).toBe(null);
+      expect(encoders[0].state).toBe('closed');
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+    }
   });
 
   test('without it, or when it fails, there is none', async () => {
