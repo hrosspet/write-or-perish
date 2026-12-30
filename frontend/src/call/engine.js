@@ -216,6 +216,12 @@ export const RULES = {
   // somebody has waited in silence for so long and the line is why.
   BEHIND_SAID_MS: 5000,
   WAIT_SAID_MS: 6000,
+  // And the recording goes on alone when it is this far behind, or when they
+  // have waited so long in all, since Loore last spoke: of each pause the part
+  // that is longer than one before an answer usually is.
+  BEHIND_TOO_FAR_MS: 30000,
+  WAIT_TOO_LONG_MS: 30000,
+  WAIT_USUAL_MS: 4000,
   // A connection that was back for less than this was not back.
   BACK_MS: 4000,
   // A connection that is back sooner is not mentioned.
@@ -273,6 +279,8 @@ export function createEngine({
   let startedAt = 0; // since when the sound kept until then is being sent
   let behind = 0; // how far the sound is behind on its way, in ms
   let lineSince = null; // since when an answer waits for the line
+  let waited = 0; // how long the person has waited for the line, in ms
+  let tickedAt = null;
   let behindAt = 0; // the last time it was: words that are missing may still come
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
@@ -944,6 +952,11 @@ export function createEngine({
       return;
     }
 
+    // The turn on its way is not waited for: the recording has all of it.
+    if (!speaking() && (behind >= RULES.BEHIND_TOO_FAR_MS || waited >= RULES.WAIT_TOO_LONG_MS)) {
+      goOnRecording('slow');
+      return;
+    }
     if (offlineSince !== null && !starting && now - offlineSince >= RULES.PLAIN_AFTER_MS) {
       plain = plain || 'lost';
     }
@@ -1271,6 +1284,9 @@ export function createEngine({
     tick({ dip: quiet = 0, behind: late = 0 }) {
       dip = quiet;
       behind = late;
+      if (speaking() || entry.listening) waited = 0;
+      else if (tickedAt !== null && waitFor() >= RULES.WAIT_USUAL_MS) waited += now - tickedAt;
+      tickedAt = now;
       if (behind <= RULES.BEHIND_MS) return;
       behindAt = now;
       // Their words come one after another, with gaps: only the service can

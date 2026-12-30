@@ -2387,6 +2387,67 @@ describe('the sound is behind', () => {
     expect(silent.state()).toBe('listening');
   });
 
+  test('half a minute behind: the recording goes on alone, whatever is on its way', () => {
+    const c = call({ parentId: 5 });
+    c.say('Good evening.');
+    c.wait(400);
+    expect(c.turns()).toHaveLength(1);
+    c.send('sound', { since: 80 });
+    slowly(c, 1000, RULES.BEHIND_TOO_FAR_MS - 100);
+    expect(c.count('over')).toBe(0);
+    slowly(c, 50, RULES.BEHIND_TOO_FAR_MS);
+    expect(c.last('over')).toEqual({
+      type: 'over', reason: 'recording', why: 'slow', parentId: 5,
+    });
+    // The turn that was on its way is answered after all: nobody hears it.
+    expect(c.answer(11, 12)).toEqual([{ type: 'stop', replyId: 12, heard: 0 }]);
+  });
+
+  test('so does it when somebody has waited half a minute for the line in all', () => {
+    // *exchanges*: how long each answer takes to be on its way, in ms.
+    const waits = (each, { isHeard = false } = {}) => {
+      const c = call();
+      let id = 10;
+      each.forEach((ms) => {
+        c.say('Good evening.');
+        c.wait(400);
+        c.wait(ms);
+        c.answer(id + 1, id + 2);
+        id += 2;
+        if (isHeard) {
+          c.speak(id, REPLY, { done: true });
+          c.wait(3000);
+          c.send('heard', { replyId: id, index: 0 });
+        }
+        c.wait(1000);
+      });
+      return c.count('over');
+    };
+    expect(waits([15000])).toBe(0);
+    expect(waits([30000])).toBe(0);
+    expect(waits([15000, 15000, 15000])).toBe(1); // of each only what is over 4 s
+    // An answer that is heard makes good for it.
+    expect(waits([15000, 15000, 15000, 15000], { isHeard: true })).toBe(0);
+    // The model's time doesn't count.
+    const c = call();
+    c.say('Good evening.');
+    c.wait(400);
+    c.answer(11, 12);
+    c.wait(120000);
+    expect(c.count('over')).toBe(0);
+  });
+
+  test('Loore\'s answer is heard to its end first', () => {
+    const c = untilSpeaking();
+    c.send('sound', { since: 80, sure: false });
+    slowly(c, 1000, RULES.BEHIND_TOO_FAR_MS);
+    expect(c.count('over')).toBe(0);
+    c.send('done', { replyId: 12 });
+    c.send('heard', { replyId: 12, index: 0 });
+    slowly(c, 50, RULES.BEHIND_TOO_FAR_MS);
+    expect(c.last('over')).toMatchObject({ why: 'slow' });
+  });
+
   test('Stop waits for nothing longer than ever', () => {
     const c = call();
     c.send('sound', { since: 80 });
