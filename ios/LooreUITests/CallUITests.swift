@@ -193,12 +193,21 @@ final class CallUITests: XCTestCase {
         snapshot("log")
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "I")).firstMatch.tap()
         XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 15))
-        // Above the newest answer, where the thread opens.
-        for _ in 0..<12 where !element("answer.neverSaid").exists || !element("answer.neverSaid").isHittable {
+        // Above the newest answer, where the thread opens. A closed card shows only what was
+        // said; the rest stands in the open one.
+        let said = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "That's a hard thing to see")).firstMatch
+        for _ in 0..<12 where !said.exists || !said.isHittable {
             app.swipeDown()
             pass(0.5)
         }
         snapshot("thread")
+        let open = app.buttons.matching(NSPredicate(format: "label == %@", "Expand preview")).allElementsBoundByIndex
+            .filter { $0.frame.minY >= said.frame.minY }.min { $0.frame.minY < $1.frame.minY }
+        open?.tap()
+        pass(1)
+        snapshot("thread-spoken-over")
+        XCTAssertTrue(element("answer.neverSaid").exists, "You spoke here. Loore didn't say the rest:")
         XCTAssertEqual(try happened("not found").filter { ($0["path"] as? String ?? "").contains("call") }.count, 0)
     }
 
