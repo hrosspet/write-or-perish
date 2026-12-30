@@ -854,6 +854,41 @@ final class CallControllerTests: XCTestCase {
         XCTAssertEqual(along.cuts, 1, "the recording can let go of it")
     }
 
+    /// The start may stay open for 20 s. A phone call takes the microphone from the recording,
+    /// too, in that time, and gives it back; if the start is given up meanwhile, the recording
+    /// is paused. A headset that is taken away hands over to the ear, as in a conversation.
+    func testAPhoneCallAndALostHeadsetWhileTheStartIsOpen() throws {
+        isSlow = true
+        audio.place = headset
+        audio.places = [headset, .phone, .speaker]
+        try press()
+        try along.microphone.start()
+        audio.place = .speaker
+        audio.places = [.phone, .speaker]
+        call.routeChanged(.oldDeviceUnavailable, from: onHeadset, to: onSpeaker)
+        XCTAssertEqual(audio.applied, [.phone])
+        XCTAssertTrue(sounds[0].isOn)
+
+        call.interruptionBegan()
+        XCTAssertTrue(call.isHeld)
+        XCTAssertFalse(sounds[0].isOn, "nothing is recorded")
+        time.pass(5000)
+        call.interruptionEnded(shouldResume: true)
+        XCTAssertFalse(call.isHeld)
+        XCTAssertTrue(sounds[0].isOn)
+        XCTAssertEqual(call.phase, .starting)
+
+        call.interruptionBegan()
+        var wasHeld = false
+        call.onOver = { [unowned self] in (wasHeld, overs) = (call.isHeld, overs + [$0]) }
+        time.pass(20_000)
+        XCTAssertEqual(overs.map(\.how), [.recording(.slow)])
+        XCTAssertTrue(wasHeld, "the recording is paused")
+        XCTAssertFalse(sounds[0].isOn)
+        try along.microphone.resume()
+        XCTAssertTrue(sounds[0].isOn, "Resume, as after any phone call")
+    }
+
     /// A start that got no answer is asked for once more; not when nobody waits for it, and
     /// not when the server has refused it.
     func testAStartWithoutAnAnswerIsAskedForOnceMore() throws {
