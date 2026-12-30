@@ -192,6 +192,9 @@ struct CallTurnAnswer: Equatable {
     var text: String?
     /// What follows it: the live time is used up.
     var then: CallThen?
+    /// To Stop: the reply is Loore's closing turn, and its words may be said.
+    var closing = false
+    var aloud = true
     var message: String?
     var code: String?
     var ends = false
@@ -300,7 +303,9 @@ struct CallServer {
                 switch answer {
                 case .success(let body):
                     done(CallTurnAnswer(entryId: body["entry_id"]?.intValue, replyId: body["reply_id"]?.intValue,
-                                        then: body["then"]?.stringValue.flatMap(CallThen.init)))
+                                        then: body["then"]?.stringValue.flatMap(CallThen.init),
+                                        closing: body["closing"]?.boolValue == true,
+                                        aloud: body["aloud"]?.boolValue != false))
                 case .failure(let failure):
                     let errors = errors + (failure.status == nil ? 0 : 1)
                     if !failure.mayPass || errors >= Self.serverErrors { return done(.refusal(failure)) }

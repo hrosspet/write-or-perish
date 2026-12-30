@@ -748,6 +748,9 @@ final class CallEngine {
         return now - (stopAt ?? speaking.soundAt ?? now) < CallRules.stopHeard
     }
 
+    /// Loore has given an answer in this conversation that was heard, in part at least.
+    var hasAnswered: Bool { lastReply != nil || speaking != nil }
+
     /// Before Stop is told: whether this answer will be said to its end.
     var letsAnswerEnd: Bool {
         now = clock()

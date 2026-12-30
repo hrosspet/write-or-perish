@@ -380,6 +380,8 @@ final class CallController: VoiceLive {
         return false
     }
 
+    var hasAnswered: Bool { session?.hasAnswered == true }
+
     /// Not while a phone call has the sound: nobody would hear it, and it would wait.
     var letsAnswerEnd: Bool { !isHeld && session?.letsAnswerEnd == true }
 

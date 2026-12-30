@@ -14,7 +14,9 @@ protocol VoiceBackend: AnyObject {
     /// `POST …/finalize`. A 400 "not in recording state" (a retried finalize
     /// whose first answer was lost) must be treated as success by the caller.
     /// `entry` "glean": the first recording of a fresh Glean-card session (#435).
-    func finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) async throws
+    /// `gaveWay`: a live conversation ran along and was over before Stop.
+    func finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?,
+                  gaveWay: Bool) async throws
     func sessionStatus(sessionId: String) async throws -> StreamingSessionStatus
     /// Legacy `POST /api/voice` when finalize created no reply node.
     func legacyVoice(content: String, model: String?, aiUsage: String?, parentId: Int?,
@@ -157,6 +159,9 @@ protocol VoiceLive: AnyObject {
     /// Loore has only just begun to speak: Stop turns the microphone off, and this answer is
     /// said to its end. `onOver` follows then.
     var letsAnswerEnd: Bool { get }
+    /// Loore has given an answer that was heard: after Stop its closing turn follows. The
+    /// server decides it (`CallOutcome.closing`).
+    var hasAnswered: Bool { get }
     /// Stop, pressed before the server has opened the recording: the microphone goes off,
     /// and what was said since the press on Record is kept for `open`.
     func stopEarly()
@@ -340,12 +345,14 @@ final class LiveVoiceBackend: VoiceBackend, UnopenedBackend {
         api().environment.url(path: APIPath.streamingChunk(sessionId))
     }
 
-    func finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) async throws {
+    func finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?,
+                  gaveWay: Bool) async throws {
         var body: [String: JSONValue] = ["total_chunks": .int(totalChunks), "label": .string("Voice"),
                                          "device_key": .string(RecordingDevice.key)]
         if let parentId { body["parent_id"] = .int(parentId) }
         if let model { body["model"] = .string(model) }
         if let entry { body["entry"] = .string(entry) }
+        if gaveWay { body["gave_way"] = true }
         var request = APIRequest.json(.post, APIPath.streamingFinalize(sessionId), .object(body))
         request.timeout = 120
         _ = try await api().data(for: request)

@@ -67,9 +67,14 @@ struct CallStart: Equatable {
 /// How a call ended, with the newest node it made.
 struct CallOutcome: Equatable {
     var how: CallPicture.Over
-    /// Where a recording that goes on belongs.
+    /// Where a recording that goes on belongs, or what the answer to Stop follows.
     var parentId: Int?
     var node: Int?
+    /// The answer to Stop is Loore's closing turn, and its words may be said.
+    var closing = false
+    var aloud = true
+    /// Loore has given an answer in it that was heard, in part at least.
+    var hasAnswered = false
 }
 
 /// 20 ms of the microphone's sound, and when it came.
@@ -160,6 +165,8 @@ final class CallSession {
     /// At an end with nothing unanswered the server drops all of it (`/end`).
     private var isNothingLeft = false
     private var finalKey: String? // of the turn that Stop sent
+    private var finalParent: Int?
+    private var final: CallTurnAnswer? // what the server said to it
     private var stopped = CallLater(true)
 
     private var events: [CallEvent] = []
@@ -338,7 +345,7 @@ final class CallSession {
         func took() -> String { "\(Int(time.now - sentAt)) ms" + (tries > 1 ? ", at try \(tries)" : "") }
         onNote?("turn \(number) goes out \(Int(sentAt - turn.pausedAt)) ms after the last sound"
                 + (turn.missing ? ", its words come from the recording" : "") + (turn.final != nil ? ", for Stop" : ""))
-        if turn.final != nil { finalKey = key }
+        if turn.final != nil { (finalKey, finalParent) = (key, turn.parentId) }
         timing.start(key, pausedAt: turn.pausedAt)
         // Taken now: the call may end meanwhile and let go of the sound.
         let file = turn.missing ? recordings.file(of: turn.segments) : nil
@@ -386,6 +393,7 @@ final class CallSession {
             dispatch(.refused(key: key, message: answer.message ?? (answer.ends ? nil : Self.notSentText),
                               code: answer.code, ends: answer.ends, entryId: answer.entryId))
         } else {
+            if key == finalKey { final = answer }
             timing.answered(key, answer.replyId)
             dispatch(.answered(key: key, entryId: answer.entryId, replyId: answer.replyId, text: answer.text,
                                then: answer.then))
@@ -594,6 +602,8 @@ final class CallSession {
     var letsAnswerEnd: Bool { !isOver && engine.letsAnswerEnd }
     /// It is: the microphone is off, Loore's voice goes on.
     private(set) var isSayingItsLast = false
+    /// Loore has given an answer that was heard, in part at least.
+    var hasAnswered: Bool { engine.hasAnswered }
 
     /// The conversation can't go on; the recording does.
     func goOnAlone(_ why: CallPlainReason, atOnce: Bool = false) { dispatch(.plain(why: why, atOnce: atOnce)) }
@@ -632,7 +642,9 @@ final class CallSession {
         case .leave:
             onSettled?()
             return
-        case .answered(let replyId, let entryId): outcome = CallOutcome(how: .answered(replyId: replyId, entryId: entryId))
+        case .answered(let replyId, let entryId):
+            outcome = CallOutcome(how: .answered(replyId: replyId, entryId: entryId), parentId: finalParent,
+                                  closing: final?.closing == true, aloud: final?.aloud != false)
         case .refused(let message, let code, let entryId):
             outcome = CallOutcome(how: .refused(message: message, code: code, entryId: entryId))
         case .recording(let reason, let parentId):
@@ -640,6 +652,7 @@ final class CallSession {
             outcome = CallOutcome(how: .recording(reason), parentId: parentId)
         }
         outcome.node = node
+        outcome.hasAnswered = hasAnswered
         // The recording finds only what was not answered. The own recording of the
         // last answered entry may still be on its way (it is sent on): its words are
         // in the thread, and would be there twice.

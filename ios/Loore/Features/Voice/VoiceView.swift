@@ -157,10 +157,18 @@ struct VoiceView: View {
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
-                .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
-                .foregroundStyle(LooreColor.textMuted)
-                .padding(.bottom, 40)
+            if voice.isNoting || voice.closingText != nil {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText)
+                    // INTRODUCED HEURISTIC: room for its three sentences from the start, so
+                    // that Record stays where it is when they come.
+                    .frame(minHeight: 132, alignment: .bottom)
+                    .padding(.bottom, 32)
+            } else {
+                Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
+                    .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .padding(.bottom, 40)
+            }
             EcgView(active: recording && !voice.isPaused, showScanline: recording && !voice.isPaused,
                     dim: !recording)
                 .id(recording)
@@ -184,6 +192,7 @@ struct VoiceView: View {
                         .padding(.bottom, 24)
                 }
             } else {
+                if voice.isClosing { proposals }
                 OfflineNotice()
                 if voice.lengthNotice { threadLengthNotice }
                 if voice.hasError {
@@ -201,9 +210,13 @@ struct VoiceView: View {
     @ViewBuilder private var recordControl: some View {
         if voice.phase == .ready {
             VoiceRoundButton(enabled: online && !voice.isGleaning && !voice.approvalWaiting, action: startRecording) {
-                RecordGlyph(enabled: online && !voice.approvalWaiting)
+                if voice.isRecordWaiting {
+                    ProgressView().tint(LooreColor.accent)
+                } else {
+                    RecordGlyph(enabled: online && !voice.approvalWaiting)
+                }
             }
-            .accessibilityLabel("Record")
+            .accessibilityLabel(voice.isRecordWaiting ? "Starting" : "Record")
             .accessibilityIdentifier("voice.record")
             approvalLine
             gleanButton
@@ -288,11 +301,10 @@ struct VoiceView: View {
             WaveformBars(animated: player.isPlaying).padding(.bottom, 24)
             VoicePlayerControls(player: player)
             VoiceChapterList(player: player)
-            VoiceProposalSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
-                              toolCallsMeta: voice.toolCallsMeta,
-                              onContentChange: { voice.setReplyContent($0) },
-                              currentContent: { voice.replyContent },
-                              onApplied: { voice.updateToolMeta($0, $1) })
+            if voice.isNoting || voice.closingText != nil {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText).padding(.top, 24)
+            }
+            proposals
             Spacer().frame(height: 32)
             OfflineNotice()
             if let block = voice.aiBlock, block.isThreadTooLong {
@@ -324,6 +336,14 @@ struct VoiceView: View {
                 gleanButton
             }
         }
+    }
+
+    private var proposals: some View {
+        VoiceProposalSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
+                          toolCallsMeta: voice.toolCallsMeta,
+                          onContentChange: { voice.setReplyContent($0) },
+                          currentContent: { voice.replyContent },
+                          onApplied: { voice.updateToolMeta($0, $1) })
     }
 
     /// The thread is getting long (#648): AI replies will stop soon. Calm, muted,
@@ -938,6 +958,39 @@ struct VoiceChapterList: View {
 /// The reply's proposal card (web `ProposalInline` with `tool_calls_meta`,
 /// `size="roomy"` on the Voice page): M2's `ProposalCard` (roomy) under the
 /// player when the final reply carries proposal sections.
+/// After a live conversation: that Loore notes it down, and then its closing words
+/// (docs/LIVE-CALL.md). They look like Loore's sentences during the conversation.
+struct ClosingWords: View {
+    static let noting = "Loore is noting this down."
+    let isNoting: Bool
+    let text: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let text {
+                Text(MarkdownEdits.stripInlineMarkdown(text))
+                    .font(LooreFont.serif(19.2, .regular, relativeTo: .body))
+                    .foregroundStyle(LooreColor.textPrimary)
+                    .lineSpacing(4)
+                    .accessibilityLabel("Loore: \(text)")
+                    .accessibilityIdentifier("voice.closing")
+            }
+            if isNoting {
+                Text(Self.noting)
+                    .font(LooreFont.sans(14.4, .light))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .accessibilityIdentifier("voice.noting")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 560)
+        .onAppear {
+            if isNoting { AccessibilityNotification.Announcement(Self.noting).post() }
+        }
+    }
+}
+
 struct VoiceProposalSlot: View {
     let content: String?
     let nodeId: Int?

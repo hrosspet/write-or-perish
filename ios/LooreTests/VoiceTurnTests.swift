@@ -44,9 +44,10 @@ final class FakeVoiceBackend: VoiceBackend {
 
     func uploadURL(sessionId: String) -> URL { URL(string: "http://test/\(sessionId)/audio-chunk")! }
 
-    func finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) async throws {
+    func finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?,
+                  gaveWay: Bool) async throws {
         log.append("finalize total=\(totalChunks) parent=\(parentId.map(String.init) ?? "nil") model=\(model ?? "nil")"
-                   + (entry.map { " entry=\($0)" } ?? ""))
+                   + (entry.map { " entry=\($0)" } ?? "") + (gaveWay ? " gaveWay" : ""))
         if let finalizeError { throw finalizeError }
     }
 
@@ -66,7 +67,10 @@ final class FakeVoiceBackend: VoiceBackend {
 
     /// Answers that fail before `llmStatuses` is used again (a dropped connection).
     var llmStatusFailures: [Int: Int] = [:]
+    /// Every one fails with it.
+    var llmStatusError: Error?
     func llmStatus(nodeId: Int) async throws -> LLMStatus {
+        if let llmStatusError { throw llmStatusError }
         if let failures = llmStatusFailures[nodeId], failures > 0 {
             llmStatusFailures[nodeId] = failures - 1
             throw APIError.transport(code: -1009, description: "offline")
