@@ -24,17 +24,38 @@ final class LinePlaceTests: XCTestCase {
         XCTAssertEqual(LinePlace.top(page: 510, content: 800, line: 300), 0)
     }
 
-    /// Longer words scroll in the room above the line.
+    /// Loore's words come before the line's place: they push it down while Record stays in view.
     func testTheRoomForTheWords() {
-        // iPhone SE, playing: with the words' room full, Record's lower edge is at the page's.
-        let words = WordsRoom<EmptyView>.height(page: 510, above: .player)
-        let content = 40 + words + 20 + 124 + 8 + 97 + 16 + 56 + 40
-        XCTAssertEqual(LinePlace.top(page: 510, content: content, line: 40 + words + 20 + 62) + content - 28, 510, accuracy: 0.5)
-        // Larger phones: the line stays in its place under full words.
-        for below in [ClosingWords.Below.record, .player] {
-            let words = WordsRoom<EmptyView>.height(page: 690, above: below)
-            XCTAssertEqual(LinePlace.top(page: 690, content: 600, line: 40 + words + 20 + 84) + 40 + words + 20 + 84, 363)
+        func page(_ page: CGFloat, _ words: CGFloat) -> (line: CGFloat, recordEnds: CGFloat) {
+            let isLow = page < 600
+            let line = 40 + words + 20 + (isLow ? 62 : 84)
+            let record = line + (isLow ? 62 + 8 + 97 + 16 : 84 + 8 + 97 + 32) + 56
+            let top = LinePlace.top(page: page, content: record + 40, line: line)
+            return (top + line, top + record)
         }
+        // iPhone 11: six lines and the note leave the line where the conversation had it.
+        XCTAssertEqual(page(690, 6 * 27 + 30).line, 363)
+        // More push it down, and at most so far that Record is in view.
+        let full = WordsRoom<EmptyView>.height(page: 690, above: .player)
+        XCTAssertGreaterThan(page(690, full).line, 363)
+        XCTAssertEqual(page(690, full).recordEnds, 690 - 12)
+        XCTAssertEqual(page(510, WordsRoom<EmptyView>.height(page: 510, above: .player)).recordEnds, 510 - 12)
+        // On its side there is no such room: three lines, and the page scrolls.
+        XCTAssertEqual(WordsRoom<EmptyView>.height(page: 260, above: .player), 82)
+    }
+
+    /// The smallest iPhone with the largest text: the words stand there whole.
+    func testTheLargestTextIsNotCut() {
+        let text = String(repeating: "I'm noting how it began. ", count: 8)
+        func height(_ size: DynamicTypeSize, limited: Bool) -> CGFloat {
+            let words = ClosingWords(isNoting: true, text: text, above: limited ? .player : nil)
+                .environment(\.voicePageHeight, 510).environment(\.dynamicTypeSize, size)
+            let host = UIHostingController(rootView: words)
+            return host.sizeThatFits(in: CGSize(width: 327, height: 10_000)).height
+        }
+        XCTAssertEqual(height(.accessibility5, limited: true), height(.accessibility5, limited: false), accuracy: 1)
+        XCTAssertGreaterThan(height(.accessibility5, limited: true), 510)
+        XCTAssertLessThanOrEqual(height(.large, limited: true), 138, "else they scroll, and Record stays")
     }
 
     func testWithoutTheLineItIsInTheMiddle() {
