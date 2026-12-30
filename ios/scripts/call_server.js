@@ -17,7 +17,8 @@
  * else "[listening]" (Loore waits), and "silent" is what it says when the person
  * says nothing more. "[silent until stop]" as an answer: Loore only listens from then
  * on. Its speech is made by macOS `say` into files in <folder>/voice, never aloud; the
- * usual spoken reply after Stop is a silent file of the same length. The recording
+ * reply after Stop is a silent file of the same length: Loore's closing turn when it has
+ * answered in the conversation ("closing": its words), else the usual one. The recording
  * can't be understood here: its text is every word that was understood and never sent.
  *
  * GET /test: what has happened. POST /test {"down": true, …} changes `mode`.
@@ -47,6 +48,9 @@ const mode = {
   openAfter: 0, // ms until a recording is open
   startAfter: 0, // ms until the start of a conversation is answered
   offers: false, // recordings that were left are offered as unfinished
+  closing: 'aloud', // the closing turn: aloud | silent (only shown) | nothing (to say) | failed
+  closingWords: 1500, // ms until its words are there
+  closingDone: 6000, // and until its tools are done
 };
 const events = [];
 const unsent = []; // words that were understood, and are in no entry
@@ -262,6 +266,26 @@ function usual(entry) {
   return reply.id;
 }
 
+// Loore's closing turn, under what it closes: its words come first, then its tools run.
+function closes(under) {
+  const words = conversation.closing || 'Then sleep on it tonight. What you want to tell her is noted.';
+  const reply = add(under ?? null, 'llm', '');
+  Object.assign(reply, { status: 'processing', closing: mode.closing, words, began: Date.now() });
+  note('the closing turn', { under: under ?? null, reply: reply.id });
+  const isAloud = mode.closing === 'aloud';
+  if (isAloud) quiet(words);
+  if (mode.closing === 'nothing') setTimeout(() => nodes.delete(reply.id), mode.closingWords);
+  else if (mode.closing === 'failed') setTimeout(() => { reply.status = 'failed'; }, mode.closingWords);
+  else {
+    setTimeout(() => { reply.content = words; }, mode.closingWords);
+    setTimeout(() => { reply.status = 'completed'; }, mode.closingDone);
+  }
+  return { reply_id: reply.id, closing: true, aloud: isAloud };
+}
+// The reply to Stop.
+const afterStop = (entry, session) => (recordings.get(session)?.hasAnswer && !recordings.get(session).gaveWay
+  ? closes(entry.id) : { reply_id: usual(entry), closing: false });
+
 // As the server's stream: the text as it is written, the parts as they are spoken.
 function stream(id, after, res) {
   const reply = replies.get(id);
@@ -332,6 +356,13 @@ function route(method, url, body, headers) {
   }
   if (at === '/api/call/secret') { note('secret', { languages: headers['accept-language'] }); return [200, secret()]; }
   if (at === '/api/call/turn') return once(() => {
+    if (body.final && !body.text && !body.recording) {
+      note('turn', { entry: null, parent: body.parent_id ?? null, text: '', final: true });
+      const closing = recordings.get(body.session)?.hasAnswer
+        ? closes(body.parent_id) : { reply_id: null, closing: false };
+      Object.assign(recordings.get(body.session) || {}, { isOver: true, text: '', reply: closing.reply_id });
+      return [200, { entry_id: null, ...closing }];
+    }
     let entry = nodes.get(body.replaces);
     if (entry) {
       childrenOf(entry.id).forEach((child) => nodes.delete(child.id));
@@ -339,10 +370,12 @@ function route(method, url, body, headers) {
     } else entry = add(body.parent_id ?? null, 'user', body.text);
     unsent.length = 0;
     note('turn', { entry: entry.id, parent: entry.parent, replaces: body.replaces ?? null, text: body.text, silent: !!body.silent, final: !!body.final });
-    const reply = mode.turn ? null : body.final ? usual(entry) : answer(entry, body.silent);
-    if (body.final) Object.assign(recordings.get(body.session) || {}, { isOver: true, text: '', entry: entry.id, reply });
+    let reply = { reply_id: null };
+    if (!mode.turn) reply = body.final ? afterStop(entry, body.session) : { reply_id: answer(entry, body.silent) };
+    if (body.final) Object.assign(recordings.get(body.session) || {}, { isOver: true, text: '', entry: entry.id, reply: reply.reply_id });
+    else if (nodes.has(reply.reply_id)) Object.assign(recordings.get(body.session) || {}, { hasAnswer: true });
     if (mode.turn) return [REFUSALS[mode.turn][0], { ...REFUSALS[mode.turn][1], entry_id: entry.id, reply_id: null }];
-    return [200, { entry_id: entry.id, reply_id: reply }];
+    return [200, { entry_id: entry.id, ...reply }];
   });
   if (at === '/api/call/stop') {
     const [node, reply] = [nodes.get(body.reply_id), replies.get(body.reply_id)];
@@ -387,11 +420,13 @@ function route(method, url, body, headers) {
     if (what === 'finalize') {
       const entry = add(recording.under, 'user', unsent.join(' ') || conversation.recorded || 'What I said in the recording.');
       unsent.length = 0;
-      Object.assign(recording, { isOver: true, text: entry.content, entry: entry.id, reply: usual(entry) });
-      note('finalize', { session, entry: entry.id, text: entry.content, parent: entry.parent });
+      recording.gaveWay = !!body.gave_way;
+      const { reply_id: reply, ...closing } = afterStop(entry, session);
+      Object.assign(recording, { isOver: true, text: entry.content, entry: entry.id, reply, closing });
+      note('finalize', { session, entry: entry.id, text: entry.content, parent: entry.parent, gaveWay: recording.gaveWay });
       return [200, {}];
     }
-    if (what === 'status') return [200, { session_id: session, streaming_status: recording.isOver ? 'completed' : 'recording', content: recording.text || '', chunks: [], user_node_id: recording.entry, llm_node_id: recording.reply }];
+    if (what === 'status') return [200, { session_id: session, streaming_status: recording.isOver ? 'completed' : 'recording', content: recording.text || '', chunks: [], user_node_id: recording.entry, llm_node_id: recording.reply, ...(recording.closing || {}) }];
     note(what, { session });
     if (what === 'release') recording.isLeft = true;
     if (what === 'discard') recordings.delete(session);
@@ -406,6 +441,10 @@ function route(method, url, body, headers) {
   if (/^\/api\/nodes\/\d+$/.test(at)) return nodes.has(id) ? [200, detail(nodes.get(id))] : [404, { error: 'Node not found' }];
   if (/llm-status$/.test(at)) {
     const node = nodes.get(id);
+    if (node?.closing) {
+      const isAloud = node.closing === 'aloud';
+      return [200, { node_id: id, status: node.status, ...(node.content ? { content: node.content } : {}), closing: true, aloud: isAloud, warnings: [], tts_streaming: isAloud, tts_task_status: isAloud ? 'processing' : null }];
+    }
     return node ? [200, { node_id: id, status: 'completed', content: node.content, warnings: [], tts_streaming: false, tts_task_status: null }] : [404, { error: 'Node not found' }];
   }
   if (/^\/api\/nodes\/\d+\/tts$/.test(at)) return [202, { status: 'started' }];
@@ -460,10 +499,13 @@ const server = http.createServer((req, res) => {
     }
     const spoken = url.pathname.match(/^\/api\/sse\/nodes\/(\d+)\/tts-stream$/);
     if (spoken && nodes.has(Number(spoken[1]))) {
-      const { content } = nodes.get(Number(spoken[1]));
+      const { content, words, began } = nodes.get(Number(spoken[1]));
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-      res.write(`event: chunk_ready\ndata: ${JSON.stringify({ chunk_index: 0, ...quiet(content) })}\n\n`);
-      return res.end(`event: all_complete\ndata: ${JSON.stringify({ continuation_node_id: null, preview: content.slice(0, 40) })}\n\n`);
+      const say = () => {
+        res.write(`event: chunk_ready\ndata: ${JSON.stringify({ chunk_index: 0, ...quiet(words || content) })}\n\n`);
+        res.end(`event: all_complete\ndata: ${JSON.stringify({ continuation_node_id: null, preview: (words || content).slice(0, 40) })}\n\n`);
+      };
+      return words ? setTimeout(say, Math.max(0, began + mode.closingWords - Date.now())) : say();
     }
     const [status, answer] = route(req.method, url, body, req.headers);
     if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });

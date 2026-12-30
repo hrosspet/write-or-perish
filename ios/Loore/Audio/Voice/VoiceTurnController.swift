@@ -1223,7 +1223,9 @@ final class VoiceTurnController {
             finishQuietly()
             return
         }
-        if let warning = status.warning {
+        // Beside the closing turn it is only a note (a sound without a word was kept).
+        if status.closing, let warning = status.warning { notices.toast(warning, duration: 8) }
+        if let warning = status.warning, !status.closing {
             // Only the reply was skipped: the recording is saved as an entry.
             // A failure note alone is the server's "no text" entry (#513).
             entrySaved(noText: status.content.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("*Note:"))
@@ -1341,6 +1343,7 @@ final class VoiceTurnController {
             beginRecording(resume: nil)
             return
         }
+        isRecordWaiting = false
         beginReply(nodeId, gen)
     }
 

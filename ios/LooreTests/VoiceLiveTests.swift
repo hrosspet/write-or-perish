@@ -460,6 +460,23 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=nil gaveWay"])
     }
 
+    /// It has no live conversation any more, and the screen says that Loore answers after Stop.
+    func testARecordingThatIsContinuedLater() async throws {
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"old","streaming_status":"completed","content":"more","chunks":[],"llm_node_id":101}
+            """#)]
+        try answered(101)
+        turn.resumeInterrupted(try decode(InterruptedDraft.self, #"""
+            {"id":3,"session_id":"old","parent_id":60,"label":"Voice","content":"","chunk_count":1,
+             "has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}
+            """#))
+        await wait("recording") { turn.state == .recording }
+        turn.stop()
+        await wait("the reply") { backend.streams[101] != nil }
+        XCTAssertEqual(finalized.count, 1)
+        XCTAssertTrue(finalized[0].hasSuffix("gaveWay"))
+    }
+
     func testMutedItStaysMuted() async {
         await record()
         turn.pauseRecording()
@@ -701,7 +718,7 @@ final class VoiceLiveTests: XCTestCase {
     func testTheClosingTurnAfterARecordingThatHadToAnswer() async throws {
         backend.statuses = [try decode(StreamingSessionStatus.self, #"""
             {"session_id":"sid-1","streaming_status":"completed","content":"hello","chunks":[],
-             "user_node_id":100,"llm_node_id":101,"closing":true,"aloud":true}
+             "user_node_id":100,"llm_node_id":101,"closing":true,"aloud":true,"warning":"A sound was kept."}
             """#)]
         try closing(101)
         await stopAfterAnAnswer()
@@ -712,6 +729,7 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(turn.phase, .ready)
         XCTAssertFalse(audio.events.contains("cue.start"))
         XCTAssertEqual(turn.threadParentId, 101)
+        XCTAssertEqual(notices.toasts, ["A sound was kept."])
     }
 
     /// It was left out (the usage limit), or had nothing to say: no error, and no usual reply.
@@ -746,6 +764,17 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(notices.notifiedBodies, [VoiceTurnController.nobodySpokeMessage])
         XCTAssertEqual(turn.threadParentId, 60)
         XCTAssertEqual(finalized, [])
+    }
+
+    /// Three minutes without a word count as Stop.
+    func testNobodySpokeAfterAnAnswer() async throws {
+        try closing(101)
+        await record()
+        live.closes(101, after: 60, why: .quiet)
+        XCTAssertEqual(notices.toasts, [VoiceTurnController.nobodySpokeMessage])
+        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertTrue(turn.isNoting)
+        XCTAssertFalse(audio.cueOn)
     }
 
     func testTheThreadsNewestNodeIsKnownWhileItGoesOn() async {

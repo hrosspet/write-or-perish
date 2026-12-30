@@ -409,7 +409,7 @@ xcodebuild -project Loore.xcodeproj -scheme LooreUITests \
 | `ArtifactDeleteUITests` (#603) | a long press on each kind of bubble: Edit and Delete on custom artifacts, Edit only on built-ins, the digest, Profile and Todo, no menu on "+"; Edit from the menu opens each form; the delete dialog (Cancel, unsaved edits); deleting the open, a not-open and the last bubble; a link to a deleted artifact; dark and light | makes three custom artifacts (`landlord-case`, `loore-development-map`, `winter-solstice-gathering`) through the API and deletes them; skips when the user already has one of those names. `LOORE_BACKEND_URL` for a backend other than :5010 |
 | `TextModeDraftUITests` (#425, #427) | Reflect home → Text → Send (auto-generate off) or Discard → back → Text again: the text must not come back as the draft | Send right after typing: `LOORE_BACKEND_URL=http://localhost:5099` with `python3 scripts/delay_proxy.py` running (production-like latency; without it the race cannot fail locally). Send or Discard next to a dead Voice session: `state clear_top_drafts dead_voice_session` before each test. The test user's sent entries stay in the Log |
 | `SelectCopyUITests` (2026-11-10) | Selecting reading text: a long press on a word of a reply, the end handle dragged into the next paragraph, Copy, then Paste in the Log's search field shows exactly that part; no keyboard; a tap outside clears the selection; a link in the text still opens; a tap on an expanded reply card's text still opens the reply; a range of the profile | makes an entry and a markdown reply through the API and deletes them; the profile step skips without a profile. Coordinates assume an iPhone 17 at the default text size |
-| `CallUITests` (2026-12-29) | recordings that are live conversations: Record, every state, speaking over Loore, Stop and the usual reply, live again; Mute, the places, a phone call, a lost connection; a recording that goes on alone; a server that opens the recording late; "just listen"; refusals; the switch off, the old `/call` link; the lock screen; three minutes of silence | no backend, no model, no sound aloud: see "A live conversation in the simulator" |
+| `CallUITests` (2026-12-29) | recordings that are live conversations: Record, every state, speaking over Loore, Stop and Loore's closing words, live again; closing words that are only shown, none, and Record before they begin; Mute, the places, a phone call, a lost connection; a recording that goes on alone; a server that opens the recording late; "just listen"; refusals; the switch off, the old `/call` link; the lock screen; three minutes of silence | no backend, no model, no sound aloud: see "A live conversation in the simulator" |
 
 Notes: the M2 tests cancel every dialog and delete what they create; craft mode is
 switched on through More and back off (if a run stops halfway, switch it off again).
@@ -428,7 +428,7 @@ posts.
 The folder holds the person's sound files and `conversation.json` (the words in each file by second, and
 what Loore answers; the format is at the top of the script). The transcription knows the files by their
 samples, so it understands exactly the sound that arrived. Loore's voice is made by macOS `say` into files; the
-reply after Stop is a silent file. For `testJustListen` one of the folder's answers is `[silent until stop]`, for
+reply after Stop is a silent file. What Loore's closing turn does is the server's `closing` (see its `mode`). For `testJustListen` one of the folder's answers is `[silent until stop]`, for
 `testSilence` the folder has no sound files.
 
 ```sh
@@ -512,7 +512,8 @@ Account → Voice → "Sound while Loore thinks" on Soft.
       server).** (a) *Echo.* On the loudspeaker at a usual volume, say nothing while Loore
       speaks: it doesn't interrupt itself. Then speak over it: it gets quieter, and stops.
       (b) *Locked.* Record, lock, talk for a few minutes: Loore answers; Mute, Unmute and
-      Stop on the Live Activity work, and the usual reply plays after Stop. (c) *Headphones.*
+      Stop on the Live Activity work, and Loore's closing words are said after Stop, also
+      when the phone stays locked. (c) *Headphones.*
       Start with AirPods, take them out: the sound goes to the earpiece, not the
       loudspeaker; put them back. Is Loore's voice good enough over Bluetooth (HFP)?
       (d) *A phone call* of a few seconds, and one of more than three minutes: live goes on
