@@ -182,6 +182,42 @@ test('Stop during a cut stops the new recorder, and a recorder that says nothing
   } finally { jest.useRealTimers(); }
 });
 
+// A recorder may take long to give its last sound (a busy computer).
+const stoppedTwice = async () => {
+  const { along, result } = await record();
+  recorders[0].silent = true;
+  act(() => { along.stop(); });
+  along.goOn({ stopped: true });
+  const now = { finalized: false };
+  act(() => {
+    result.current.stopStreaming({ parent_id: 5 }).then(() => { now.finalized = true; });
+  });
+  await flush();
+  return { along, now };
+};
+const counted = () => mockPost.mock.calls.filter(([url]) => /finalize$/.test(url))
+  .map(([, body]) => body.total_chunks);
+
+test('the conversation stops it, then the recording does: both wait for the same last sound', async () => {
+  const { now } = await stoppedTwice();
+  expect(now.finalized).toBe(false);
+  expect(counted()).toEqual([]);
+  await act(async () => { recorders[0].give(); recorders[0].onstop(); });
+  await flush();
+  expect(now.finalized).toBe(true);
+  expect(counted()).toEqual([1]);
+  expect(chunks()).toHaveLength(1);
+});
+
+test('another microphone comes in between: it is stopped too, and nobody waits for ever', async () => {
+  const { along, now } = await stoppedTwice();
+  await act(async () => { await along.again(); });
+  await flush();
+  expect(recorders.map((r) => r.state)).toEqual(['inactive', 'inactive']);
+  expect(now.finalized).toBe(true);
+  expect(counted()).toEqual([1]);
+});
+
 test('a browser that starts no second recorder is not cut: the words stay in one piece', async () => {
   const { along } = await record();
   global.MediaRecorder = class extends FakeRecorder { start() { throw new Error('one at a time'); } };
