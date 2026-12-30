@@ -2356,6 +2356,37 @@ describe('the sound is behind', () => {
     expect(c.turns()).toMatchObject([{ text: '', missing: true, segments: [1] }]);
   });
 
+  test('five seconds behind is said, also while they speak', () => {
+    const c = call();
+    c.send('sound', { since: 80 });
+    slowly(c, 500, RULES.BEHIND_SAID_MS - 100);
+    expect(c.state()).toBe('listening');
+    slowly(c, 100, RULES.BEHIND_SAID_MS);
+    expect(c.state()).toBe('reconnecting');
+    slowly(c, 100, 300);
+    expect(c.state()).toBe('listening');
+  });
+
+  test('a silence without an answer is said when the line is why, not the model', () => {
+    const c = call();
+    c.say('Good evening.');
+    c.wait(400);
+    expect(c.turns()).toHaveLength(1);
+    c.wait(RULES.WAIT_SAID_MS - 1000);
+    expect(c.state()).toBe('thinking');
+    c.wait(1000);
+    expect(c.state()).toBe('reconnecting'); // the server has not taken the turn
+    c.answer(11, 12);
+    c.wait(100);
+    expect(c.state()).toBe('thinking'); // now the model takes its time
+    c.wait(60000);
+    expect(c.state()).toBe('thinking');
+    // Nobody has said anything: there is nothing to wait for.
+    const silent = call();
+    silent.wait(20000);
+    expect(silent.state()).toBe('listening');
+  });
+
   test('Stop waits for nothing longer than ever', () => {
     const c = call();
     c.send('sound', { since: 80 });

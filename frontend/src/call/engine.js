@@ -212,6 +212,10 @@ export const RULES = {
   // The sound is this far behind on a slow line, more than it ever is on a good
   // one: then nothing is late, lost or a noise only because no word came.
   BEHIND_MS: 500,
+  // The page says "Reconnecting" when the sound is this far behind, or when
+  // somebody has waited in silence for so long and the line is why.
+  BEHIND_SAID_MS: 5000,
+  WAIT_SAID_MS: 6000,
   // A connection that was back for less than this was not back.
   BACK_MS: 4000,
   // A connection that is back sooner is not mentioned.
@@ -268,6 +272,7 @@ export function createEngine({
   let starting = false; // the server has not answered the start yet
   let startedAt = 0; // since when the sound kept until then is being sent
   let behind = 0; // how far the sound is behind on its way, in ms
+  let lineSince = null; // since when an answer waits for the line
   let behindAt = 0; // the last time it was: words that are missing may still come
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
@@ -424,6 +429,13 @@ export function createEngine({
     return starting || now - offlineSince < RULES.OFFLINE_MS
       || now - segment.committedAt < RULES.PAUSE_MS;
   };
+
+  // The person waits for an answer, and the line is why: their words are not
+  // there yet, or the server has not taken the turn. Not when it has: a model
+  // that looks things up may take a minute.
+  const waitsForLine = () => !starting && !muted && microphone && !speaking()
+    && (!!entry.posting || loose().some((s) => !s.final && !s.aside && !s.echo && isLongEnough(s)));
+  const waitFor = () => (lineSince === null ? 0 : Math.min(now - lineSince, quietFor()));
 
   const isLongEnough = (segment) => hasWords(newWordsOf(segment))
     || (segment.endedAt ?? now) - segment.startedAt >= RULES.UNHEARD_SOUND_MS;
@@ -1289,6 +1301,8 @@ export function createEngine({
     }
     events[event.type](event);
     settle();
+    if (!waitsForLine()) lineSince = null;
+    else if (lineSince === null) lineSince = now;
     return out;
   };
 
@@ -1314,7 +1328,8 @@ export function createEngine({
     if (stopAt !== null) return 'speaking';
     if (!microphone) return 'no-microphone';
     if ((offlineSince !== null && !starting && now - offlineSince >= RULES.RECONNECTING_AFTER_MS)
-        || (entry.posting && entry.posting.trouble)) return 'reconnecting';
+        || (entry.posting && entry.posting.trouble) || behind >= RULES.BEHIND_SAID_MS
+        || waitFor() >= RULES.WAIT_SAID_MS) return 'reconnecting';
     if (muted) return 'muted';
     if (speaking()) return 'speaking';
     return isThinking() ? 'thinking' : 'listening';
