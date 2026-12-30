@@ -55,7 +55,7 @@ final class CallUITests: XCTestCase {
             body = data
             done.fulfill()
         }.resume()
-        wait(for: [done], timeout: 10)
+        wait(for: [done], timeout: 60)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(body)) as? [String: Any])
     }
 
@@ -71,7 +71,7 @@ final class CallUITests: XCTestCase {
         _ = try happened("")
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
                     "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "startAfter": 0, "offers": false,
-                    "firstWord": 900, "closing": "aloud", "closingWords": 1500, "closingDone": 6000, "closingCard": false])
+                    "firstWord": 900, "closing": "aloud", "closingWords": 20_000, "closingDone": 35_000, "closingCard": false])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -89,7 +89,8 @@ final class CallUITests: XCTestCase {
     private var state: String { element("call.state").exists ? element("call.state").label : "" }
 
     private func wait(_ what: String, _ seconds: TimeInterval = 20, _ isTrue: () throws -> Bool) throws {
-        let end = Date().addingTimeInterval(seconds)
+        // GitHub's machine needs seconds for one look at the screen.
+        let end = Date().addingTimeInterval(max(seconds * 3, 40))
         while Date() < end {
             if try isTrue() { return }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
@@ -309,7 +310,7 @@ final class CallUITests: XCTestCase {
     func testLooreClosesTheConversation() throws {
         for closing in ["silent", "nothing", "failed", "aloud"] {
             try launch()
-            try server(["closing": closing, "closingWords": 6000, "closingDone": 10_000])
+            try server(["closing": closing, "closingWords": 20_000, "closingDone": 35_000])
             let before = try happened("timing").count
             try record()
             // As it begins to sound, Stop would let this answer end: a slow machine says
@@ -486,7 +487,7 @@ final class CallUITests: XCTestCase {
         pass(1)
         snapshot("off")
         try record()
-        XCTAssertTrue(element("voice.elapsed").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("voice.elapsed").waitForExistence(timeout: 60))
         pass(2)
         snapshot("off-recording")
         XCTAssertFalse(element("call.state").exists)
