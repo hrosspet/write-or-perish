@@ -110,7 +110,7 @@ beforeEach(async () => {
     return {
       append: (s) => { heard.samples += s.length; }, commit: (n) => heard.commits.push(n),
       again: (n, s) => heard.again.push([n, s.length]),
-      tick() {}, takeSeconds: () => 1.5, close: jest.fn(),
+      tick() {}, behind: () => 0, takeSeconds: () => 1.5, close: jest.fn(),
     };
   });
   listenTo.mockImplementation((_, stream, options) => {

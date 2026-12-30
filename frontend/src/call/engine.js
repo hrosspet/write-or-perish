@@ -57,7 +57,8 @@
 //   plain {why, atOnce}                 live cannot go on: the recording does,
 //                                       when Loore has said what it is saying
 //   leave                               the page closes
-//   tick {dip}                          time passed (about ten a second); dip:
+//   tick {dip, behind}                  time passed (about ten a second); behind:
+//                                       ms the sound is behind on its way; dip:
 //                                       for how long the voice has been quiet
 //                                       though it doesn't count as ended yet
 //
@@ -208,6 +209,9 @@ export const RULES = {
   // Loore's own words ("relief or guilt?" - "Guilt.").
   ECHO_BEGINS_MS: 100,
   ECHO_LASTS_MS: 400,
+  // The sound is this far behind on a slow line, more than it ever is on a good
+  // one: then nothing is late, lost or a noise only because no word came.
+  BEHIND_MS: 500,
   // A connection that was back for less than this was not back.
   BACK_MS: 4000,
   // A connection that is back sooner is not mentioned.
@@ -263,6 +267,8 @@ export function createEngine({
   let offlineSince = null;
   let starting = false; // the server has not answered the start yet
   let startedAt = 0; // since when the sound kept until then is being sent
+  let behind = 0; // how far the sound is behind on its way, in ms
+  let behindAt = 0; // the last time it was: words that are missing may still come
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
   let held = false;
@@ -381,7 +387,8 @@ export function createEngine({
   // Sound that holds no words: a fan that was switched on, a street. A voice
   // that begins while it goes on counts from there.
   const isNoise = () => voice && offlineSince === null && now - Math.max(
-    voiceSince, lastWordAt, sure ? sureSince : 0, startedAt, keptWordAt(current)) > RULES.NOISE_MS;
+    voiceSince, lastWordAt, sure ? sureSince : 0, startedAt, keptWordAt(current), behindAt,
+  ) > RULES.NOISE_MS;
 
   // Since when the person has said nothing.
   const quietSince = () => {
@@ -390,11 +397,16 @@ export function createEngine({
   };
   const quietFor = () => now - quietSince();
 
+  // While the sound is behind, none of it is late; after OFFLINE_MS the
+  // recording is asked, as without a connection.
+  const arrivesAt = (segment) => Math.max(segment.committedAt,
+    Math.min(behindAt, segment.committedAt + RULES.OFFLINE_MS));
+
   // Sent once more after a break: its words come one after another again, and
   // the connection may stop in the middle of them. Only the service can say
   // which was the last one.
-  const waitsSince = (segment) => Math.max(
-    segment.committedAt, segment.resent ? segment.wordAt : 0, keptWordAt(segment.number));
+  const waitsSince = (segment) => Math.max(arrivesAt(segment),
+    segment.resent ? segment.wordAt : 0, keptWordAt(segment.number));
 
   // The segment's words may still come.
   const isWaiting = (segment, patience) => {
@@ -406,7 +418,8 @@ export function createEngine({
         && hasWords(newWordsOf(segment))) {
       return false;
     }
-    if (patience) return now - segment.committedAt < patience;
+    // Stop waits for nothing longer.
+    if (patience) return now - (ending ? segment.committedAt : arrivesAt(segment)) < patience;
     if (offlineSince === null) return now - waitsSince(segment) < RULES.LAST_WORDS_MS;
     return starting || now - offlineSince < RULES.OFFLINE_MS
       || now - segment.committedAt < RULES.PAUSE_MS;
@@ -775,7 +788,7 @@ export function createEngine({
   // The segments whose sound is sent again before the next one.
   const soundAgain = () => {
     const nothing = { numbers: [], skip: 0, inside: false };
-    if (speaking() || offlineSince !== null || entry.nothing >= RULES.AGAIN_FOR_NOTHING
+    if (speaking() || offlineSince !== null || behind > RULES.BEHIND_MS || entry.nothing >= RULES.AGAIN_FOR_NOTHING
       || (entry.posting && entry.posting.missing)) return nothing;
     const words = wordsBySegment(entry.segments);
     const numbers = [];
@@ -1243,7 +1256,16 @@ export function createEngine({
       ending.reason = 'leave';
       finish();
     },
-    tick({ dip: quiet = 0 }) { dip = quiet; },
+    tick({ dip: quiet = 0, behind: late = 0 }) {
+      dip = quiet;
+      behind = late;
+      if (behind <= RULES.BEHIND_MS) return;
+      behindAt = now;
+      // Their words come one after another, with gaps: only the service can
+      // say which is the last one.
+      loose().filter((s) => s.committedAt !== null && !s.final)
+        .forEach((s) => { s.resent = true; });
+    },
   };
 
   const handle = (event) => {

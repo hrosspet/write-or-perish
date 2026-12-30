@@ -135,6 +135,12 @@ The press on Record always starts the usual recording. The call listens to the s
 
 What refuses a recording refuses this one too, with today's screens and the refusals read aloud: AI usage None, spending, a waiting approval, a thread that is too long.
 
+**A slow connection in the conversation** (30 December 2026). The live sound needs 64 kB/s up while somebody speaks. On a line that gives less, or stalls, the sound arrives late, and so do its words. Until then the page took late words for lost ones, went on without them, and in 24 of 640 simulated conversations words were missing in the thread, stood in the wrong order or twice. Now:
+
+- The page knows how far the sound is behind: the service confirms each segment when it has all of its sound (`input_audio_buffer.committed`). The wait for that counts, and what has not left the page (`bufferedAmount`). The second alone is not enough: measured in Chrome on a Mac, the browser and the system held about 3 s of sound on their side before it showed anything.
+- While it is more than 0.5 s behind (`BEHIND_MS`, introduced; a good line needs less than 0.35 s), nothing counts as late, lost or a noise only because no word came, no sound is sent a second time, and Loore doesn't begin before the words of what was said are there. After 8 s (`OFFLINE_MS`) the recording is asked for the words, as without a connection.
+- A segment that isn't confirmed for 2.5 s (`DOUBT_MS`, introduced), or 6 s on a line that is known to be slow, may be on a dead connection. A second one is opened beside it and takes over only if the first gave no sign of life in between.
+
 When the page is hidden and the microphone stops (a locked iPhone), live gives way to the recording as well. Not tried on a real iPhone yet.
 
 ## The recording that runs along

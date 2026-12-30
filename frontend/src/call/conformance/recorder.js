@@ -56,7 +56,7 @@ export function recordedEngine(createEngine) {
         time += ms;
         asked = 0;
         const commands = engine.handle(event);
-        const isQuiet = event.type === 'tick' && !event.dip && !commands.length && asked === 0;
+        const isQuiet = event.type === 'tick' && !event.dip && !event.behind && !commands.length && asked === 0;
         if (isQuiet) call.steps.push(ms);
         else {
           call.steps.push(JSON.parse(JSON.stringify(

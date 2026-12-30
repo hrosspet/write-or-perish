@@ -381,7 +381,8 @@ export function createSession({
   function tick() {
     if (over) return;
     transcriber.tick();
-    dispatch({ type: 'tick', dip: detector.dip });
+    const behind = Math.round(transcriber.behind());
+    dispatch({ type: 'tick', dip: detector.dip, ...(behind ? { behind } : {}) });
   }
   const ticking = setInterval(tick, TICK_MS);
 
