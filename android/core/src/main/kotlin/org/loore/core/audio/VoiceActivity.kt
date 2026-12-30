@@ -20,6 +20,8 @@ data class VoiceActivityState(
     val approvalWaiting: Boolean = false,
     /** An account that speaks live records (docs/LIVE-CALL.md). */
     val live: Live? = null,
+    /** Ready again after a live conversation, and Loore still makes its last turn. */
+    val closing: Boolean = false,
 ) {
     /**
      * What happens, in a word (`LiveWord`), and what its buttons depend on.
@@ -46,7 +48,7 @@ data class VoiceActivityState(
 
     val title: String
         get() = live?.word ?: when (phase) {
-            Phase.READY -> if (gleaned) "Gleaning ready" else "Voice"
+            Phase.READY -> if (gleaned) "Gleaning ready" else if (closing) "Loore is noting this down" else "Voice"
             Phase.STARTING -> "Starting…"
             Phase.RECORDING -> "Recording"
             Phase.PAUSED -> "Paused"

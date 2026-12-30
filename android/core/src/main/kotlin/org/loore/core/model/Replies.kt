@@ -30,7 +30,7 @@ data class LLMStatus(
     val ttsTaskStatus: TaskStatus? = null,
     /** TTS is spoken while the reply is written (`tts_task_id == "voice-stream"`). */
     val ttsStreaming: Boolean = false,
-    /** Present when status is completed or cancelled. */
+    /** Present when status is completed or cancelled; a [closing] turn's as soon as it has words. */
     val content: String? = null,
     /** The person spoke over it (`interrupted`). */
     val spokenOver: SpokenOver? = null,
@@ -39,6 +39,9 @@ data class LLMStatus(
     val stage: String? = null,
     val feedPicksCount: Int? = null,
     val warnings: List<String> = emptyList(),
+    /** Loore's last turn after a live conversation (docs/LIVE-CALL.md, "Stop"), and whether its words are spoken. */
+    val closing: Boolean = false,
+    val aloud: Boolean? = null,
     /** The completed node's id, when the poll names it. */
     val completedNodeId: Int? = null,
 ) {
@@ -61,6 +64,8 @@ data class LLMStatus(
             feedPicksCount = o.int("feed_picks_count"),
             warnings = (o["warnings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
                 ?: emptyList(),
+            closing = o.bool("closing", false),
+            aloud = o.bool("aloud"),
             completedNodeId = o.obj("node")?.int("id"),
         )
     }

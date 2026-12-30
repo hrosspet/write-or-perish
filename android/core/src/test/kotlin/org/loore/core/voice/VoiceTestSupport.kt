@@ -78,7 +78,13 @@ class FakeVoiceBackend(private val now: () -> Double) : VoiceBackend {
 
     override fun uploadUrl(sessionId: String): String = "/api/drafts/streaming/$sessionId/audio-chunk"
 
-    override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) {
+    /** Whether each finalized recording was one to which a live conversation had given way. */
+    val gaveWay = mutableListOf<Boolean>()
+
+    override suspend fun finalize(
+        sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?, gaveWay: Boolean,
+    ) {
+        this.gaveWay += gaveWay
         log += "finalize total=$totalChunks parent=${parentId ?: "nil"} model=${model ?: "nil"}" + (entry?.let { " entry=$it" } ?: "")
         finalizeError?.let { throw it }
     }
@@ -107,7 +113,15 @@ class FakeVoiceBackend(private val now: () -> Double) : VoiceBackend {
     /** Answers that fail before `llmStatuses` is used again (a dropped connection). */
     val llmStatusFailures = mutableMapOf<Int, Int>()
 
+    /** Nodes that the server answers with an error. */
+    val llmStatusErrors = mutableMapOf<Int, Throwable>()
+
+    /** Seconds an answer takes: a phone that slept meanwhile. */
+    var llmStatusTakes = 0.0
+
     override suspend fun llmStatus(nodeId: Int): LLMStatus {
+        if (llmStatusTakes > 0) delay((llmStatusTakes * 1000).toLong())
+        llmStatusErrors[nodeId]?.let { throw it }
         val failures = llmStatusFailures[nodeId]
         if (failures != null && failures > 0) {
             llmStatusFailures[nodeId] = failures - 1
@@ -410,6 +424,11 @@ class FakeAudio : VoiceAudio {
         cueOn = true
     }
 
+    /** Waits without the cue. */
+    override fun keepAwake() {
+        events += "awake"
+    }
+
     override fun stopCue() {
         if (cueOn) events += "cue.stop"
         cueOn = false
@@ -483,6 +502,7 @@ class FakeLive : VoiceLive {
     override var onHeadsetLost: (() -> Unit)? = null
     override var isSayingLast = false
     override var onSaidLast: (() -> Unit)? = null
+    override var hasAnswered = false
     val calls = mutableListOf<String>()
 
     /** Stop comes just as Loore begins to speak. */
@@ -644,12 +664,14 @@ abstract class VoiceTurnTestBase {
         content: String = "hello there",
         warning: String? = null,
         warningCode: String? = null,
+        closing: Boolean = false,
     ): StreamingSessionStatus {
         var json = """{"session_id":"sid-1","streaming_status":"$s","content":"$content","chunks":[]"""
         if (llm != null) json += ""","llm_node_id":$llm"""
         if (user != null) json += ""","user_node_id":$user"""
         if (warning != null) json += ""","warning":"$warning""""
         if (warningCode != null) json += ""","warning_code":"$warningCode""""
+        if (closing) json += ""","closing":true"""
         return sessionStatus("$json}")
     }
 
@@ -664,6 +686,9 @@ abstract class VoiceTurnTestBase {
         continuation: Int? = null,
         error: String? = null,
         errorCode: String? = null,
+        closing: Boolean = false,
+        aloud: Boolean? = null,
+        meta: String? = null,
     ): LLMStatus {
         var json = """{"node_id":$id,"status":"$status","tts_streaming":$streaming,"warnings":[]"""
         if (tts != null) json += ""","tts_task_status":"$tts""""
@@ -671,6 +696,9 @@ abstract class VoiceTurnTestBase {
         if (continuation != null) json += ""","continuation_node_id":$continuation"""
         if (error != null) json += ""","error":"$error""""
         if (errorCode != null) json += ""","error_code":"$errorCode""""
+        if (closing) json += ""","closing":true"""
+        if (aloud != null) json += ""","aloud":$aloud"""
+        if (meta != null) json += ""","tool_calls_meta":$meta"""
         return llmStatus("$json}")
     }
 

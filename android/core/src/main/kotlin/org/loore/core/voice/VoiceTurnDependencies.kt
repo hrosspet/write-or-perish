@@ -36,8 +36,11 @@ interface VoiceBackend {
      * `POST …/finalize`. A 400 "not in recording state" (a retried finalize
      * whose first answer was lost) must be treated as success by the caller.
      * [entry] "glean": the first recording of a fresh Glean-card session (#435).
+     * [gaveWay]: a live conversation had given way to this recording, so Stop brings the usual reply.
      */
-    suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?)
+    suspend fun finalize(
+        sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?, gaveWay: Boolean = false,
+    )
 
     /** `GET …/status`. */
     suspend fun sessionStatus(sessionId: String): StreamingSessionStatus
@@ -222,8 +225,11 @@ interface VoiceLive {
     /** The sign-in is over: nothing more is sent for this account, and what [takeKept] did not take is gone. */
     fun signedOut()
 
-    /** That answer is over, and something is still to be answered ([onOver] follows). */
+    /** That answer is over ([onOver] follows). */
     var onSaidLast: (() -> Unit)?
+
+    /** Loore has said an answer in this conversation, or a part of one: after Stop it only closes. */
+    val hasAnswered: Boolean
 
     /**
      * In the press on Record: takes the phone's sound and asks the server, whose answer is
@@ -316,6 +322,9 @@ interface VoiceAudio {
     /** The thinking cue (looping); calling it again while it plays re-asserts it. */
     fun startCue()
     fun stopCue()
+
+    /** Waiting without the cue: the phone stays awake for what is to be played, until [stopCue]. */
+    fun keepAwake()
     fun playErrorSound()
 
     /**

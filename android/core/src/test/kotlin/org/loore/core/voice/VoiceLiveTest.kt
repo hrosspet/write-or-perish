@@ -13,7 +13,9 @@ import org.loore.core.call.CallAlone
 import org.loore.core.call.CallControllerTest
 import org.loore.core.call.CallEndReason
 import org.loore.core.call.CallOver
+import org.loore.core.feature.ToolApproval
 import org.loore.core.net.ApiError
+import org.loore.core.voice.VoiceTurnController.Closing
 import org.loore.core.voice.VoiceTurnController.Phase
 import org.loore.core.voice.VoiceTurnController.State
 
@@ -80,6 +82,24 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertTrue(live.calls.isEmpty())
         assertFalse(recorder.storeOnly)
         assertNull("no word about it", turn.alone)
+        // The conversation it may have been was over before Stop: the usual reply comes.
+        turn.stop()
+        wait("finalized") { isFinalized() }
+        assertEquals(listOf(true), backend.gaveWay)
+    }
+
+    /** An account without live: the request is the one it always was. */
+    @Test
+    fun withoutLiveAContinuedRecordingSaysNothingOfIt() = test {
+        live.isOffered = false
+        turn.live = live
+        turn.resumeInterrupted(
+            draft("""{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":4,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}"""),
+        )
+        wait("recording") { turn.state == State.RECORDING }
+        turn.stop()
+        wait("finalized") { isFinalized() }
+        assertEquals(listOf(false), backend.gaveWay)
     }
 
     /** The phone doesn't give the conversation its sound: a recording as ever, said on the screen. */
@@ -133,29 +153,462 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         live.stopsForLast = true
         record()
         live.onNode!!(77)
+        live.hasAnswered = true
         turn.stop()
         assertEquals(State.STOPPING, turn.state)
+        assertFalse("the screen is still the conversation's", turn.snapshot.value.closes)
         assertFalse("the sound of thinking is not played over Loore's voice", audio.cueOn)
         turn.stop()
         assertEquals("a second press reaches the conversation", 2, live.calls.count { it == "stop" })
+        live.onSaidLast!!()
+        assertTrue("now the reflection is done", turn.snapshot.value.closes)
+        assertFalse(audio.cueOn)
         live.over(CallOver.Ended(CallEndReason.STOPPED), node = 77)
         assertEquals(Phase.READY, turn.phase)
         assertEquals(77, turn.threadParentId)
     }
 
-    /** Loore had promised a change: after that answer the reply that prepares it is waited for. */
+    // Loore's last turn
+
+    private suspend fun stopAfterAnAnswer(entryId: Int? = 100, node: Int = 100, aloud: Boolean = false) {
+        record()
+        live.onNode!!(77)
+        live.hasAnswered = true
+        turn.stop()
+        assertTrue("the ready screen, from the press on Stop on", turn.snapshot.value.closes)
+        assertFalse("nothing says that a reply comes", audio.cueOn)
+        live.over(CallOver.Closing(replyId = 101, entryId = entryId, aloud = aloud, why = CallEndReason.STOPPED), node = node)
+        assertEquals("Record is back", Phase.READY, turn.phase)
+        assertFalse(turn.snapshot.value.closes)
+        assertEquals(Closing.NOTING, turn.closing)
+        assertFalse(audio.cueOn)
+    }
+
+    /**
+     * Loore says a few closing words, then it notes things down in silence. Until the words
+     * come the screen is ready; then they are played as a reply is.
+     */
     @Test
-    fun somethingIsLeftAfterTheLastAnswer() = test {
-        aReplyComes()
+    fun theClosingWordsAreSpokenAndTheRestIsSilent() = test {
+        fun going(tts: String, content: String? = null) =
+            llm(101, "processing", tts = tts, streaming = true, content = content, closing = true, aloud = true)
+        val meta = """[{"name":"update_artifact","status":"success"}]"""
+        backend.llmStatuses[101] = List(3) { going("processing") } + List(20) { going("completed", "Sleep well.") } +
+            llm(101, "completed", tts = "completed", streaming = true, content = "Sleep well.", closing = true, aloud = true, meta = meta)
+        stopAfterAnAnswer(aloud = true)
+        assertTrue("the phone stays awake for them", "awake" in audio.events)
+        wait("attached") { backend.streams[101] != null }
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/e0.mp3","duration":2}""")
+        wait("spoken") { turn.state == State.PLAYING }
+        assertEquals(Phase.PLAYBACK, turn.phase)
+        backend.push(101, "all_complete", """{"tts_url":"/media/e.mp3","continuation_node_id":null,"preview":"Sleep well."}""")
+        wait("nothing more is said") { !audio.fakeQueue.generatingTTS }
+        wait("shown while its tools still run") { turn.replyContent == "Sleep well." }
+        turn.queueFinished()
+        assertEquals("not back to thinking", State.DONE, turn.state)
+        assertEquals("still noting", Closing.NOTING, turn.closing)
+        assertNull("its cards come when all is done", turn.toolCallsMeta)
+
+        wait("done", timeout = 60.0) { turn.closing == Closing.SAID }
+        assertEquals("Sleep well.", turn.replyContent)
+        assertEquals("update_artifact", turn.toolCallsMeta?.single()?.name)
+        assertEquals(101, turn.threadParentId)
+        assertEquals(listOf("/media/e0.mp3"), audio.fakeQueue.urls)
+        assertTrue(backend.log.none { it.startsWith("tts") })
+        assertEquals("no spoken announcement either", State.DONE, turn.state)
+        assertEquals(0, errorSounds)
+    }
+
+    /** Record pressed before the words begin: they are never spoken. */
+    @Test
+    fun recordBeforeTheClosingWordsKeepsThemSilent() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true, closing = true, aloud = true))
+        stopAfterAnAnswer(aloud = true)
+        wait("attached") { backend.streams[101] != null }
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        delay(700)
+        turn.start()
+        wait("recording again") { turn.state == State.RECORDING }
+        assertEquals("press 101", live.calls.last { it.startsWith("press") })
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/e0.mp3","duration":2}""")
+        delay(20_000)
+        assertEquals(State.RECORDING, turn.state)
+        assertTrue(audio.fakeQueue.urls.isEmpty())
+        assertEquals(Closing.NONE, turn.closing)
+    }
+
+    /** Pressed while they are spoken: they stop. */
+    @Test
+    fun recordWhileTheClosingWordsAreSpokenStopsThem() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true, closing = true, aloud = true))
+        stopAfterAnAnswer(aloud = true)
+        wait("attached") { backend.streams[101] != null }
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/e0.mp3","duration":2}""")
+        wait("spoken") { turn.state == State.PLAYING }
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        turn.continueConversation()
+        wait("recording again") { turn.state == State.RECORDING }
+        assertEquals("press 101", live.calls.last { it.startsWith("press") })
+        assertFalse(audio.fakeQueue.hasAudio)
+    }
+
+    /** The phone asked for the microphone after the tap on Record, and the words began meanwhile: the tap counts. */
+    @Test
+    fun aTapOnRecordCountsWhenTheClosingWordsBeginAfterIt() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true, closing = true, aloud = true))
+        stopAfterAnAnswer(aloud = true)
+        wait("attached") { backend.streams[101] != null }
+        delay(700)
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/e0.mp3","duration":2}""")
+        wait("spoken") { turn.state == State.PLAYING }
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        turn.start()
+        wait("recording again") { turn.state == State.RECORDING }
+        assertFalse(audio.fakeQueue.hasAudio)
+        assertEquals(Closing.NONE, turn.closing)
+    }
+
+    /** No sound for them: the words stand on the ready screen, without an alarm. */
+    @Test
+    fun closingWordsThatCannotBeSpokenAreShown() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "completed", tts = null, content = "Sleep well.", closing = true, aloud = true))
+        backend.ttsTriggerError[101] = apiError(500, """{"error":"no"}""")
+        stopAfterAnAnswer(aloud = true)
+        wait("shown") { turn.closing == Closing.SAID && turn.state == State.IDLE }
+        assertEquals("Sleep well.", turn.replyContent)
+        assertFalse(turn.hasError)
+        assertEquals(0, errorSounds)
+        assertTrue(notices.toasts.isEmpty())
+    }
+
+    /** Nothing to add, and it was to be spoken: the screen is simply ready. */
+    @Test
+    fun nothingToAddAloudIsSilent() = test {
+        backend.llmStatusErrors[101] = apiError(404, """{"error":"Node not found"}""")
+        stopAfterAnAnswer(entryId = null, node = 77, aloud = true)
+        wait("over") { turn.closing == Closing.NONE }
+        assertEquals(State.IDLE, turn.state)
+        assertEquals(77, turn.threadParentId)
+        assertEquals(0, errorSounds)
+    }
+
+    /** The same when its speech was listened for already: what the stream says later rings no alarm. */
+    @Test
+    fun nothingToAddEndsTheListeningToo() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true, closing = true, aloud = true))
+        stopAfterAnAnswer(entryId = null, node = 77, aloud = true)
+        wait("attached") { backend.streams[101] != null }
+        backend.llmStatusErrors[101] = apiError(404, """{"error":"Node not found"}""")
+        wait("over") { turn.closing == Closing.NONE }
+        backend.push(101, "error", """{"error":"There is no such node."}""")
+        delay(2000)
+        assertEquals(State.IDLE, turn.state)
+        assertEquals(0, errorSounds)
+        assertFalse(turn.hasError)
+        assertTrue(notices.toasts.isEmpty() && spoken.isEmpty())
+    }
+
+    /** Left out (the usage limit, a change that waits): the person is done all the same. */
+    @Test
+    fun aClosingTurnThatIsLeftOutIsNoError() = test {
+        backend.approvalLists[100] = listOf(ToolApproval(id = 31, turnNodeId = 90, title = "Change your To-do list"))
+        record()
+        live.hasAnswered = true
+        turn.stop()
+        live.over(CallOver.Done(CallEndReason.STOPPED, entryId = 100, code = "approval_pending"), node = 100)
+        assertEquals(Phase.READY, turn.phase)
+        assertEquals(Closing.NONE, turn.closing)
+        assertTrue(notices.toasts.isEmpty())
+        wait("what waits is shown now") { turn.snapshot.value.approvalDialogDue }
+    }
+
+    /** `aloud` is off on the server: the words are only written. */
+    @Test
+    fun afterAConversationLooreClosesQuietly() = test {
+        backend.llmStatuses[101] = listOf(
+            llm(101, "processing", tts = null, closing = true),
+            llm(101, "completed", tts = null, content = "The question about the garden is still open.", closing = true),
+        )
+        stopAfterAnAnswer()
+        assertNull(turn.replyContent)
+        assertEquals("Text Mode: it may still go away, so what it stands under", 100, turn.textModeNodeId)
+        assertNull("a glean reads it too, so it waits", turn.gleanAnchor)
+        assertFalse(isFinalized())
+
+        wait("its text") { turn.closing == Closing.SAID }
+        assertEquals("The question about the garden is still open.", turn.replyContent)
+        assertEquals(Phase.READY, turn.phase)
+        assertEquals(101, turn.lastReplyNodeId)
+        assertEquals("the next conversation goes on under it", 101, turn.threadParentId)
+        assertEquals(101, turn.textModeNodeId)
+        assertEquals(101, turn.gleanAnchor)
+        delay(20_000)
+        assertTrue("nothing is read aloud", backend.streams.isEmpty() && backend.log.none { it.startsWith("tts") })
+        assertTrue(audio.fakeQueue.urls.isEmpty())
+        assertTrue(notices.toasts.isEmpty())
+        assertEquals(0, errorSounds)
+    }
+
+    /** No words, but it did something: that stands there, and nothing is spoken. */
+    @Test
+    fun aClosingTurnThatOnlyDidSomething() = test {
+        backend.llmStatuses[101] = listOf(
+            llm(101, "processing", tts = "pending", closing = true, aloud = true),
+            llm(101, "completed", tts = null, content = "(updating your memory…)", closing = true, aloud = false),
+        )
+        stopAfterAnAnswer(aloud = true)
+        wait("done") { turn.closing == Closing.SAID }
+        assertEquals("(updating your memory…)", turn.replyContent)
+        assertEquals(State.IDLE, turn.state)
+        assertTrue(audio.fakeQueue.urls.isEmpty() && backend.log.none { it.startsWith("tts") })
+        assertEquals(0, errorSounds)
+    }
+
+    /** Three minutes without a word: said as before, and Loore closes as after Stop. */
+    @Test
+    fun threeQuietMinutesAfterAnAnswerCloseToo() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = null, closing = true))
+        record()
+        live.onNode!!(77)
+        live.hasAnswered = true
+        live.over(CallOver.Closing(replyId = 101, entryId = null, aloud = false, why = CallEndReason.QUIET), node = 77)
+        assertEquals(listOf(VoiceTurnController.NOBODY_SPOKE_MESSAGE), notices.toasts)
+        assertEquals(Phase.READY, turn.phase)
+        assertEquals(Closing.NOTING, turn.closing)
+    }
+
+    /** No answer about it for minutes: the line goes, and the thread has the rest. */
+    @Test
+    fun aClosingTurnThatIsLost() = test {
+        stopAfterAnAnswer(aloud = true)
+        wait("given up", timeout = 3600.0) { turn.closing == Closing.NONE }
+        assertEquals(State.IDLE, turn.state)
+        assertEquals("what is said next stands under it", 101, turn.threadParentId)
+        assertTrue(notices.toasts.isEmpty())
+        assertEquals(0, errorSounds)
+    }
+
+    /** The connection goes after Stop: Loore doesn't begin to speak when it is back much later. */
+    @Test
+    fun withoutAnAnswerTheClosingWordsAreGivenUp() = test {
+        turn.timings.llmGiveUp = 3600.0
+        backend.llmStatusErrors[101] = apiError(503, "{}")
+        stopAfterAnAnswer(aloud = true)
+        val before = elapsedMs
+        wait("given up", timeout = 300.0) { turn.closing == Closing.NONE }
+        assertTrue("after two minutes: ${elapsedMs - before}", elapsedMs - before in 119_000..125_000)
+        assertEquals(State.IDLE, turn.state)
+        backend.llmStatusErrors.clear()
+        backend.llmStatuses[101] = listOf(llm(101, "completed", tts = null, content = "Sleep well.", closing = true, aloud = true))
+        delay(60_000)
+        assertEquals(State.IDLE, turn.state)
+        assertTrue(audio.fakeQueue.urls.isEmpty() && backend.log.none { it.startsWith("tts") })
+        assertTrue(notices.toasts.isEmpty())
+        assertEquals(0, errorSounds)
+    }
+
+    /** The phone slept: the words stand on the screen then, and nothing speaks into the room. */
+    @Test
+    fun wordsThatComeLongAfterStopAreOnlyShown() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true, closing = true, aloud = true))
+        stopAfterAnAnswer(aloud = true)
+        wait("attached") { backend.streams[101] != null }
+        backend.llmStatusTakes = 300.0
+        backend.llmStatuses[101] = listOf(llm(101, "completed", tts = "completed", content = "Sleep well.", closing = true, aloud = true))
+        delay(130_000)
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/e0.mp3","duration":2}""")
+        wait("shown", timeout = 600.0) { turn.closing == Closing.SAID }
+        assertEquals("Sleep well.", turn.replyContent)
+        assertEquals(State.IDLE, turn.state)
+        delay(60_000)
+        assertTrue(audio.fakeQueue.urls.isEmpty() && backend.log.none { it.startsWith("tts") })
+    }
+
+    /** Loore had the last word and has nothing to add: the thread ends with that word. */
+    @Test
+    fun aClosingTurnWithNothingToSay() = test {
+        backend.llmStatusErrors[101] = apiError(404, """{"error":"Node not found"}""")
+        stopAfterAnAnswer(entryId = null, node = 77)
+        wait("over") { turn.closing == Closing.NONE }
+        assertEquals(77, turn.threadParentId)
+        assertEquals(77, turn.textModeNodeId)
+        assertEquals(77, turn.gleanAnchor)
+        assertFalse(turn.hasError)
+        assertTrue(notices.toasts.isEmpty())
+    }
+
+    /** What was said is in the thread, and there the failure stands: nothing is thrown at the person here. */
+    @Test
+    fun aClosingTurnThatFailsIsQuiet() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "failed", tts = null, error = "Provider is down", closing = true))
+        stopAfterAnAnswer()
+        wait("over") { turn.closing == Closing.NONE }
+        assertEquals(100, turn.threadParentId)
+        assertFalse(turn.hasError)
+        assertTrue(notices.toasts.isEmpty())
+        assertEquals(0, errorSounds)
+    }
+
+    /** Record doesn't wait for it: the text is left to the thread, and the new conversation goes under it. */
+    @Test
+    fun recordWhileLooreStillNotes() = test {
+        backend.llmStatuses[101] = listOf(
+            llm(101, "processing", tts = null, closing = true), llm(101, "processing", tts = null, closing = true),
+            llm(101, "completed", tts = null, content = "Late.", closing = true),
+        )
+        stopAfterAnAnswer()
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        delay(700)
+        turn.start()
+        wait("recording again") { turn.state == State.RECORDING }
+        assertEquals("press 101", live.calls.last { it.startsWith("press") })
+        assertEquals(Closing.NONE, turn.closing)
+        delay(20_000)
+        assertEquals(State.RECORDING, turn.state)
+        assertNull("not on this conversation's screen", turn.replyContent)
+        assertEquals(101, turn.threadParentId)
+    }
+
+    /** Its proposals wait for a decision, as any reply's. */
+    @Test
+    fun whatTheClosingTurnProposesIsAskedAtOnce() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "completed", tts = null, content = "Here is the change.", closing = true))
+        backend.approvalLists[101] = listOf(ToolApproval(id = 31, turnNodeId = 101, title = "Change your To-do list"))
+        stopAfterAnAnswer()
+        wait("the dialog") { turn.snapshot.value.approvalDialogDue }
+        assertTrue("without the spoken announcement", audio.fakeQueue.urls.isEmpty())
+    }
+
+    /** Record stands where Stop was: the second tap of a double tap begins nothing. */
+    @Test
+    fun aDoubleTapOnStopIsNoRecord() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = null, closing = true))
+        stopAfterAnAnswer()
+        delay(250)
+        turn.start()
+        delay(1000)
+        assertEquals("ready, and nothing records", State.IDLE, turn.state)
+        assertEquals("one start", 1, live.calls.count { it.startsWith("press") })
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        turn.start()
+        wait("a later tap does") { turn.state == State.RECORDING }
+    }
+
+    /** Nor is the second tap on the Stop that silences Loore's last answer. */
+    @Test
+    fun aDoubleTapOnTheSecondStopIsNoRecord() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = null, closing = true))
         live.stopsForLast = true
         record()
+        live.hasAnswered = true
         turn.stop()
+        delay(3000)
+        turn.stop()
+        live.over(CallOver.Closing(replyId = 101, entryId = null, aloud = false, why = CallEndReason.STOPPED), node = 77)
+        delay(250)
+        turn.start()
+        delay(1000)
+        assertEquals(State.IDLE, turn.state)
+        assertEquals("one start", 1, live.calls.count { it.startsWith("press") })
+    }
+
+    /** Stop fell back to the recording: its status names the reply, and that it closes. */
+    @Test
+    fun aRecordingThatEndsAConversationClosesQuietly() = test {
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100, closing = true))
+        backend.llmStatuses[101] = listOf(llm(101, "completed", tts = null, content = "Short.", closing = true))
+        record()
+        live.hasAnswered = true
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
         assertFalse(audio.cueOn)
-        live.isSayingLast = false
-        live.onSaidLast!!()
-        assertTrue("now Loore thinks", audio.cueOn)
-        live.over(CallOver.Answered(replyId = 101, entryId = 100), node = 100)
-        assertEquals(State.AWAITING_AUDIO, turn.state)
+        assertTrue("the screen doesn't say that Loore thinks", turn.snapshot.value.closes)
+        wait("finalized") { isFinalized() }
+        assertEquals("live was still running at Stop", listOf(false), backend.gaveWay)
+        wait("its text") { turn.closing == Closing.SAID }
+        assertEquals(Phase.READY, turn.phase)
+        assertTrue(backend.streams.isEmpty())
+    }
+
+    /** Its last answer never began to sound: Stop brings that one, as a usual reply that is waited for. */
+    @Test
+    fun anAnswerThatWasNeverHeardIsPlayedAfterStop() = test {
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100, content = ""))
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true))
+        record()
+        live.hasAnswered = true
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        assertFalse(audio.cueOn)
+        wait("the reply is known") { turn.state == State.AWAITING_AUDIO }
+        assertEquals(Phase.PROCESSING, turn.phase)
+        assertTrue("they hear that it comes", audio.cueOn)
+        assertTrue("under the last one they heard", backend.log.any { it.startsWith("finalize") && "parent=77" in it })
+        wait("attached") { backend.streams[101] != null }
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":2}""")
+        wait("spoken") { turn.state == State.PLAYING }
+        assertEquals(Closing.NONE, turn.closing)
+    }
+
+    /** Live gave way before Stop, after an answer: the page promises the usual reply, and it comes. */
+    @Test
+    fun aRecordingThatWentOnAloneGetsTheUsualReply() = test {
+        for (why in listOf(CallAlone.LOST, CallAlone.UNTIL_STOP)) {
+            backend.statuses = mutableListOf(status("completed", llm = 101))
+            aReplyComes()
+            record()
+            live.hasAnswered = true
+            live.over(CallOver.Recording(why), parentId = 77)
+            assertFalse(turn.snapshot.value.closes)
+            turn.stop()
+            assertTrue("Loore thinks", audio.cueOn)
+            wait("spoken") { backend.streams[101] != null }
+            assertEquals(Closing.NONE, turn.closing)
+            assertTrue("the server is told", backend.gaveWay.last())
+            turn.tearDown()
+            backend.streams.clear()
+        }
+    }
+
+    /** The recording's last words needed no reply, or it is left out: ready, without a word. */
+    @Test
+    fun aRecordingWhoseClosingTurnIsLeftOut() = test {
+        backend.statuses = mutableListOf(sessionStatus("""{"session_id":"sid-1","streaming_status":"completed","content":"","chunks":[],"closing":true,"user_node_id":100}"""))
+        record()
+        live.hasAnswered = true
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        wait("ready") { turn.phase == Phase.READY }
+        assertEquals(Closing.NONE, turn.closing)
+        assertEquals(100, turn.threadParentId)
+        assertTrue(notices.toasts.isEmpty())
+        assertFalse(turn.hasError)
+    }
+
+    /** The status of the recording didn't say it, the reply's own does. */
+    @Test
+    fun aReplyThatTurnsOutToCloseIsNotSpoken() = test {
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100))
+        backend.llmStatuses[101] = listOf(
+            llm(101, "processing", tts = null, closing = true),
+            llm(101, "completed", tts = null, content = "Short.", closing = true),
+        )
+        record()
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        wait("its text") { turn.closing == Closing.SAID }
+        assertEquals(Phase.READY, turn.phase)
+        assertTrue(backend.streams.isEmpty() && backend.log.none { it.startsWith("tts") })
+    }
+
+    @Test
+    fun aNewScreenDoesNotShowTheLastClosing() = test {
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = null, closing = true))
+        stopAfterAnAnswer()
+        turn.startNewConversation(parentId = null)
+        assertEquals(Closing.NONE, turn.closing)
+        delay(5_000)
+        assertNull(turn.threadParentId)
     }
 
     /** All was answered in the pauses: nothing thinks, and the screen is ready. */

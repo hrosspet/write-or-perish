@@ -14,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.loore.core.TestBackend
+import org.loore.core.json.bool
 import org.loore.core.json.int
 import org.loore.core.json.obj
 import org.loore.core.json.string
@@ -72,11 +73,12 @@ class LiveVoiceBackendTest {
         val bare = backend.body("POST /api/drafts/streaming/s-1/finalize")!!
         assertEquals(setOf("total_chunks", "label", "device_key"), bare.keys)
         assertEquals(4, bare.int("total_chunks"))
-        voice.finalize("s-1", 4, 101, "gpt-6-luna", "glean")
+        voice.finalize("s-1", 4, 101, "gpt-6-luna", "glean", gaveWay = true)
         val full = backend.body("POST /api/drafts/streaming/s-1/finalize")!!
         assertEquals(101, full.int("parent_id"))
         assertEquals("gpt-6-luna", full.string("model"))
         assertEquals("glean", full.string("entry"))
+        assertEquals("the server gives the usual reply then", true, full.bool("gave_way"))
     }
 
     @Test

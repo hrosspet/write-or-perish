@@ -264,6 +264,9 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         val streams = ArrayList<Stream>()
         var isStopped = false
         var isDone = false
+
+        /** Stopped before anything of it was heard. */
+        var isUnheard = false
     }
 
     /** The recording that runs along, as the server has it: its chunks, and the entry it belongs to. */
@@ -355,7 +358,10 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
     }
 
     private fun replaceReply(entryId: Int?) =
-        replies.values.filter { it.entryId == entryId }.forEach { it.isStopped = true }
+        replies.values.filter { it.entryId == entryId }.forEach {
+            it.isStopped = true
+            it.isUnheard = true
+        }
 
     /** What the recording holds, joined with the entry it belongs to (`live_call_turns.words_of_recording`). */
     private fun finalize() {
@@ -400,7 +406,30 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         return buildJsonObject {
             put("entry_id", entry.id)
             put("reply_id", replyId)
+            if (isFinal) {
+                put("closing", isClosing())
+                put("aloud", true)
+            }
             if (options.limitAfterMs != null && !isFinal && time.now - beganAt > options.limitAfterMs) put("then", "record")
+        }
+    }
+
+    /** Whether Stop brings Loore's closing turn (`live_call_closing.is_closing`). */
+    private fun isClosing() = replies.values.any { reply -> !reply.isUnheard && reply.events.any { it.first == "text" } }
+    private var closings = 0
+
+    /** Stop, and nothing is unanswered. */
+    private fun takeStop(body: JsonObject): JsonObject {
+        final = body.string("key")
+        if (recording.status == "recording") recording.status = if (recording.link != null) "completed" else "dropped"
+        closings += 1
+        val replyId = if (isClosing()) ++newest else null
+        note("CLOSES", "$replyId")
+        return buildJsonObject {
+            put("entry_id", null as Int?)
+            put("reply_id", replyId)
+            put("closing", replyId != null)
+            if (replyId != null) put("aloud", true)
         }
     }
 
@@ -442,17 +471,21 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
                 },
             )
             CallPath.TURN -> {
-                if (body.string("text").isNullOrEmpty() && body["recording"] == null) {
+                val hasWords = !body.string("text").isNullOrEmpty() || body["recording"] != null
+                if (!hasWords && body.bool("final") != true) {
                     return failed(400) {
                         put("error", "There are no words.")
                         put("code", "empty")
                     }
                 }
                 if (final != null) return failed(404) { put("code", "call_over") }
-                takeTurn(body)
+                if (hasWords) takeTurn(body) else takeStop(body)
             }
             CallPath.STOP -> {
-                replies[body.int("reply_id")]?.isStopped = true
+                replies[body.int("reply_id")]?.let {
+                    it.isStopped = true
+                    it.isUnheard = body.int("heard") == 0
+                }
                 JsonObject(emptyMap())
             }
             CallPath.RECORDING -> {
@@ -953,6 +986,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         // One answer to an entry.
         val twice = replies.values.filter { !it.isStopped }.groupBy { it.entryId }.filter { it.value.size > 1 }.keys
         if (twice.isNotEmpty()) problems += "TWO REPLIES $twice"
+        if (closings > 1) problems += "CLOSED $closings TIMES"
 
         // How well it went.
         val turns = requests.filter { it.second == CallPath.TURN }.map { it.first - beganAt }

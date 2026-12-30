@@ -83,6 +83,9 @@ data class StreamingSessionStatus(
      * (#648) and the refusals Voice says aloud (#651).
      */
     val warningCode: String? = null,
+    /** The reply is Loore's last turn after a live conversation (without [llmNodeId]: there is none), and whether its words are spoken. */
+    val closing: Boolean = false,
+    val aloud: Boolean = false,
 ) {
     data class Chunk(
         val chunkIndex: Int,
@@ -119,6 +122,8 @@ data class StreamingSessionStatus(
             userNodeId = o.int("user_node_id"),
             warning = o.string("warning"),
             warningCode = o.string("warning_code"),
+            closing = o.bool("closing", false),
+            aloud = o.bool("aloud", false),
         )
     }
 }

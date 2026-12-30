@@ -111,9 +111,15 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
         val state by audio.call.state.collectAsState()
         LiveRecording(turn, state, audio.call.wave, question, actions)
     }
+    val onLink = remember(container, models) { { link: String -> openLink(link, container, models) } }
     VoiceScreen(model, audio.inputLevel, live, proposal = { content, nodeId, meta ->
         VoiceProposal(container, models, audio.voice, content, nodeId, meta)
-    })
+    }, onLink = onLink)
+}
+
+private fun openLink(link: String, container: AppContainer, models: SessionModels) {
+    val route = AppRoute.parse(link, container.app.environment) ?: return
+    if (route is AppRoute.Thread) models.openThread(route.id) else container.app.open(route)
 }
 
 /**
@@ -159,10 +165,7 @@ private fun VoiceProposal(
             toolMetaUpdated = { name, updates -> voice.updateToolMeta(name, updates) },
         )
     }
-    org.loore.app.feature.thread.ProposalCard(nodeId, content, meta, host, app, models, onLink = { link ->
-        val route = AppRoute.parse(link, app.environment) ?: return@ProposalCard
-        if (route is AppRoute.Thread) models.openThread(route.id) else app.open(route)
-    })
+    org.loore.app.feature.thread.ProposalCard(nodeId, content, meta, host, app, models, onLink = { openLink(it, container, models) })
 }
 
 private const val ASKED_NOTIFICATIONS = "loore_asked_notifications"

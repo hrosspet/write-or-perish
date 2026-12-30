@@ -206,6 +206,9 @@ data class CallTurnAnswer(
     val code: String? = null,
     /** After this answer live is over: "record" or "close". */
     val then: String? = null,
+    /** To Stop: the reply is Loore's closing turn, and whether its words are spoken. */
+    val closing: Boolean = false,
+    val aloud: Boolean = false,
 ) {
     companion object {
         fun refusal(failure: CallFailure) =
@@ -328,7 +331,8 @@ class CallServer(
                     done(
                         CallTurnAnswer(
                             entryId = answer.body.int("entry_id"), replyId = answer.body.int("reply_id"),
-                            then = answer.body.string("then"),
+                            then = answer.body.string("then"), closing = answer.body.bool("closing") == true,
+                            aloud = answer.body.bool("aloud") == true, code = answer.body.string("code"),
                         ),
                     )
                     return@post
@@ -346,13 +350,15 @@ class CallServer(
         attempt(0, 0)
     }
 
-    fun stopReply(replyId: Int, heard: Int, ended: Boolean) {
+    /** [done]: the server has it, or the first try has failed. */
+    fun stopReply(replyId: Int, heard: Int, ended: Boolean, done: () -> Unit = {}) {
         val body = buildJsonObject {
             put("reply_id", replyId)
             put("heard", heard)
             if (ended) put("ended", true)
         }
         network.post(CallPath.STOP, body, 60_000) { answer ->
+            done()
             // Tried once more: it stops a model that costs money.
             if (answer is CallAnswer.Failed && answer.failure.mayPass) {
                 time.after(1000.0) { network.post(CallPath.STOP, body, 60_000) {} }

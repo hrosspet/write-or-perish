@@ -113,9 +113,9 @@ class VoiceScreenModel(
     /** The signed-in person: their Default AI usage decides a fresh conversation's block. */
     val user: StateFlow<CurrentUser?> get() = app.user
 
-    /** Why Voice mode is closed here, or null. Never while a turn runs. */
+    /** Why Voice mode is closed here, or null. Never while a turn runs, unless Record is there: Loore's closing words are still to come. */
     fun aiBlock(turn: VoiceTurnController.Snapshot = voice.snapshot.value, state: ScreenState = _screen.value): VoiceAIBlock? {
-        if (turn.isActive) return null
+        if (turn.isActive && turn.phase != VoiceTurnController.Phase.READY) return null
         return turn.aiBlock ?: VoiceAIBlock.decide(routeThreadId, app.user.value?.defaultAIUsage, state.threadAvailability)
     }
 

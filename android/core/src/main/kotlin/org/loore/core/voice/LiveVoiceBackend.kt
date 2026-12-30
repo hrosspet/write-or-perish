@@ -64,7 +64,9 @@ class LiveVoiceBackend(
 
     override fun uploadUrl(sessionId: String): String = ApiPath.streamingChunk(sessionId)
 
-    override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) {
+    override suspend fun finalize(
+        sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?, gaveWay: Boolean,
+    ) {
         val body = buildJsonObject {
             put("total_chunks", totalChunks)
             put("label", "Voice")
@@ -72,6 +74,7 @@ class LiveVoiceBackend(
             if (parentId != null) put("parent_id", parentId)
             if (model != null) put("model", model)
             if (entry != null) put("entry", entry)
+            if (gaveWay) put("gave_way", true)
         }
         api().send(ApiRequest.json("POST", ApiPath.streamingFinalize(sessionId), body).copy(timeoutSeconds = FINALIZE_TIMEOUT_SECONDS))
     }

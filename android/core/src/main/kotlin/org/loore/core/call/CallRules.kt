@@ -120,10 +120,13 @@ sealed interface CallEvent {
 
     /**
      * The server made the entry; text: its words from the recording. then: after
-     * this answer live is over: "record" (the recording goes on) or "close".
+     * this answer live is over: "record" (the recording goes on) or "close". To Stop:
+     * closing, aloud ([CallOver.Closing]); no reply: there is none (code: why it was left
+     * out), and all is done.
      */
     data class Answered(
         val key: String, val entryId: Int?, val replyId: Int?, val text: String? = null, val then: String? = null,
+        val closing: Boolean = false, val aloud: Boolean = false, val code: String? = null,
     ) : CallEvent
 
     /** A try to send the turn failed; it is tried again. */
@@ -206,14 +209,26 @@ enum class CallEndReason(val raw: String) {
 
 /** How a call is over. */
 sealed interface CallOver {
-    /** With the usual answer, to all that had none. */
-    data class Answered(val replyId: Int?, val entryId: Int?) : CallOver
+    /** With the usual reply to Stop, to all that had none. */
+    data class Answered(val replyId: Int, val entryId: Int?) : CallOver
+
+    /**
+     * Loore took part in it and makes its closing turn: the screen is ready again at once.
+     * [aloud]: its words are spoken. [why]: stopped, or quiet (nobody spoke for three minutes).
+     */
+    data class Closing(val replyId: Int, val entryId: Int?, val aloud: Boolean, val why: CallEndReason) : CallOver
+
+    /** Stop was answered, and there is nothing more; [code]: why the closing turn was left out. */
+    data class Done(val why: CallEndReason, val entryId: Int?, val code: String? = null) : CallOver
 
     /** Stop's answer was refused; entryId: what was said is in the thread. */
     data class Refused(val message: String?, val code: String?, val entryId: Int?) : CallOver
 
     /** The recording goes on, or is finalized, without it. */
-    data class Recording(val why: CallAlone) : CallOver
+    data class Recording(val why: CallAlone) : CallOver {
+        /** Live was over before Stop, and the screen says that Loore answers after it: the finalize tells the server. */
+        val gaveWay: Boolean get() = why != CallAlone.FINALIZE
+    }
 
     /** Nothing is unanswered, or nothing can be. */
     data class Ended(val reason: CallEndReason, val message: String? = null, val code: String? = null) : CallOver
@@ -312,6 +327,8 @@ data class CallPicture(
     val node: Int?,
     /** Stop was pressed: the microphone is off, and this is the last answer. */
     val isLast: Boolean = false,
+    /** Loore has said an answer, or a part of one. */
+    val hasAnswered: Boolean = false,
 ) {
     enum class State(val raw: String) {
         LISTENING("listening"), THINKING("thinking"), SPEAKING("speaking"), MUTED("muted"),

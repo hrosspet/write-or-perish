@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.json.LooreJson
+import org.loore.core.json.bool
 import org.loore.core.json.string
 import kotlin.math.PI
 import kotlin.math.abs
@@ -121,14 +122,16 @@ class CallBesideThePhoneTest {
         var news: ((CallStreamNews) -> Unit)? = null
 
         override fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit) {
-            time.after(if (path == CallPath.START) startTakes else 100.0) {
+            time.after(if (path == CallPath.START) startTakes else if (path == CallPath.STOP) stopTakes else 100.0) {
                 if (!isOnline) return@after done(CallAnswer.Failed(CallFailure(null)))
                 if (refuses) return@after done(CallAnswer.Failed(CallFailure(403)))
                 arrived += path to body.string("text").orEmpty()
                 nodes += 2
-                val answer = when (path) {
-                    CallPath.START -> """{"call_id":"c$nodes","transcription":{"value":"key","url":"ws://127.0.0.1/t"}}"""
-                    CallPath.END -> """{"recording":true}"""
+                val isClosing = body.bool("final") == true && body.string("text").isNullOrEmpty()
+                val answer = when {
+                    isClosing -> """{"entry_id":null,"reply_id":${nodes + 1},"closing":true,"aloud":true}"""
+                    path == CallPath.START -> """{"call_id":"c$nodes","transcription":{"value":"key","url":"ws://127.0.0.1/t"}}"""
+                    path == CallPath.END -> """{"recording":true}"""
                     else -> """{"entry_id":$nodes,"reply_id":${nodes + 1},"value":"key","url":"ws://127.0.0.1/t"}"""
                 }
                 done(CallAnswer.Ok(LooreJson.parseObject(answer)))
@@ -152,6 +155,8 @@ class CallBesideThePhoneTest {
             isOnline = false
         }
 
+        /** Loore had answered: with words or without, one turn more at Stop. */
+        fun turns() = arrived.filter { it.first == CallPath.TURN }.map { it.second }
         fun timesArrived(words: String) = arrived.count { words in it.second }
         fun ends() = arrived.count { it.first == CallPath.END }
     }
@@ -159,6 +164,7 @@ class CallBesideThePhoneTest {
     private val phone = CallControllerTest.Phone()
     private val networks = ArrayList<Network>()
     private var startTakes = 100.0
+    private var stopTakes = 100.0
 
     /** With the app's own [PhoneCallSound] on these engines, instead of a pretended sound. */
     private var engines: ArrayList<PhoneCallSoundTest.Engine>? = null
@@ -235,6 +241,11 @@ class CallBesideThePhoneTest {
         }
     }
 
+    private fun assertClosed(how: CallOver, why: CallEndReason = CallEndReason.STOPPED) {
+        assertTrue("$how", how is CallOver.Closing && how.aloud && how.entryId == null)
+        assertEquals(why, (how as CallOver.Closing).why)
+    }
+
     // The end, and the next one
 
     /** Without a pause of its own: the press on Stop sends what was said, and the usual reply comes. */
@@ -247,8 +258,7 @@ class CallBesideThePhoneTest {
         assertEquals(LiveState.Phase.STOPPING, live.phase)
         time.pass(5000.0)
         val how = outcomes.single().how as CallOver.Answered
-        assertNotNull(how.replyId)
-        assertEquals(how.entryId, how.replyId!! - 1)
+        assertEquals(how.entryId, how.replyId - 1)
         assertEquals(1, networks[0].timesArrived(SAID))
         assertEquals("nothing is offered", listOf("stop"), along.told)
         assertEquals(LiveState.Phase.OFF, live.phase)
@@ -256,7 +266,7 @@ class CallBesideThePhoneTest {
 
     /**
      * Stop just as Loore begins to speak: the person was still waiting for it. The microphone
-     * goes off, the answer is heard to its end, and no other is made.
+     * goes off, the answer is heard to its end, and then Loore closes the conversation.
      */
     @Test
     fun stopAsLooreBeginsToSpeak() {
@@ -282,10 +292,10 @@ class CallBesideThePhoneTest {
         networks[0].news!!(CallStreamNews.Event("done", """{"text":"You could tell her on Sunday.","speech":true}"""))
         looreIsHeard(1000.0)
         time.pass(5000.0)
-        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
-        assertEquals("one turn", 1, networks[0].arrived.count { it.first == CallPath.TURN })
+        assertClosed(outcomes.single().how)
+        assertEquals("nothing is answered twice", listOf(SAID, ""), networks[0].turns())
         assertEquals("nothing of it was cut off", 0, networks[0].arrived.count { it.first == CallPath.STOP })
-        assertEquals(1, networks[0].ends())
+        assertEquals("Stop's turn is the end", 0, networks[0].ends())
         assertEquals("the recording ended once", 1, along.told.count { it == "stop" })
         assertEquals("stopped", phone.sound.state)
         assertFalse(phone.isOpen)
@@ -306,7 +316,7 @@ class CallBesideThePhoneTest {
         assertTrue(call.stop())
         assertEquals("stopped", phone.sound.state)
         time.pass(5000.0)
-        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertClosed(outcomes.single().how)
         assertEquals("the server knows where", 1, networks[0].arrived.count { it.first == CallPath.STOP })
     }
 
@@ -323,7 +333,7 @@ class CallBesideThePhoneTest {
             assertFalse(call.isSayingLast)
             assertEquals("stopped", phone.sound.state)
             time.pass(5000.0)
-            assertEquals("heard already: $isHeard", CallOver.Ended(CallEndReason.STOPPED), outcomes.last().how)
+            assertClosed(outcomes.last().how)
             assertFalse(phone.isOpen)
         }
         assertEquals(2, outcomes.size)
@@ -349,27 +359,47 @@ class CallBesideThePhoneTest {
         networks[0].news!!(CallStreamNews.Event("done", """{"text":"You could tell her on Sunday.","speech":true}"""))
         looreIsHeard(2000.0) // the answer is as long
         time.pass(5000.0)
-        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertClosed(outcomes.single().how)
         assertFalse(phone.isOpen)
     }
 
-    /** Loore is speaking: its voice stops, and nothing is sent that would be answered again. */
+    /** Loore is speaking: its voice stops, and it closes the conversation. */
     @Test
     fun stopWhileLooreSpeaks() {
         goLive(node = 7)
         sayASentenceAndLetLooreSpeak()
         looreIsHeard(900.0)
         time.pass(200.0)
+        stopTakes = 600.0
         assertEquals(CallPicture.State.SPEAKING, live.picture?.state)
         assertTrue(call.stop())
         assertEquals("stopped", phone.sound.state)
         time.pass(10_000.0)
-        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertClosed(outcomes.single().how)
+        assertTrue("the screen may know before", call.hasAnswered)
         assertEquals(LiveState.Phase.OFF, live.phase)
-        assertEquals("one turn", 1, networks[0].arrived.count { it.first == CallPath.TURN })
-        assertEquals("and one end", 1, networks[0].ends())
+        assertEquals("nothing is answered twice", listOf(SAID, ""), networks[0].turns())
+        val stop = networks[0].arrived.indexOfFirst { it.first == CallPath.STOP }
+        assertTrue("Loore is told first how far it was heard", stop in 0 until networks[0].arrived.indexOfLast { it.first == CallPath.TURN })
+        assertEquals(0, networks[0].ends())
         assertFalse(call.isFinishing)
         assertTrue(isSentAll)
+    }
+
+    /** All was answered, and the line is gone: nobody waits for Loore's last turn. */
+    @Test
+    fun stopAfterAnAnswerWithoutAConnection() {
+        goLive(node = 7)
+        sayASentenceAndLetLooreSpeak()
+        looreIsHeard(1500.0)
+        networks[0].isOnline = false
+        assertTrue(call.stop())
+        time.pass(1500.0)
+        assertTrue(outcomes.isEmpty())
+        time.pass(1000.0)
+        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertFalse(phone.isOpen)
+        assertEquals(1, outcomes.size)
     }
 
     /** Stop while the connection is gone: the recording has it all, and is finalized. */
@@ -742,7 +772,7 @@ class CallBesideThePhoneTest {
         time.pass(170_000.0)
         assertNotNull(live.held)
         time.pass(15_000.0)
-        assertEquals(CallOver.Ended(CallEndReason.QUIET), outcomes.single().how)
+        assertClosed(outcomes.single().how, why = CallEndReason.QUIET)
         assertFalse(phone.isOpen)
         assertFalse(call.goOn())
     }

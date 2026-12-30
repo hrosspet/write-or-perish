@@ -109,6 +109,17 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertEquals(listOf("availability 12", "interrupted"), checks.asked)
     }
 
+    /** Record is on the screen while Loore's closing words are still to come: a thread that is too long says so there. */
+    @Test
+    fun aThreadThatGotTooLongIsSaidAlsoBeforeTheClosingWords() = test {
+        val screen = model()
+        val waiting = VoiceTurnController.Snapshot(
+            state = VoiceTurnController.State.AWAITING_AUDIO, closing = VoiceTurnController.Closing.SAID, aiBlock = VoiceAIBlock.threadTooLong(),
+        )
+        assertEquals(VoiceAIBlock.threadTooLong(), screen.aiBlock(waiting))
+        assertNull("never while a reply is waited for", screen.aiBlock(waiting.copy(closing = VoiceTurnController.Closing.NONE)))
+    }
+
     @Test
     fun anOpenThreadIsContinuedAndItsLengthNoted() = test {
         checks.availability = VoiceAvailability(allowed = true, threadLength = ThreadLength.NOTICE)

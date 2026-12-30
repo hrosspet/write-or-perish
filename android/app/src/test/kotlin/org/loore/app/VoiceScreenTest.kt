@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,6 +84,7 @@ import org.loore.core.voice.VoiceScreenModel
 import org.loore.core.voice.VoiceSessionResponse
 import org.loore.core.voice.VoiceTurnController
 import org.loore.core.voice.VoiceTurnController.State
+import org.robolectric.annotation.GraphicsMode
 import java.time.Instant
 
 /**
@@ -105,7 +109,7 @@ class VoiceScreenTest {
         }
         override suspend fun claimSession(sessionId: String): StreamingClaimResponse = offline()
         override fun uploadUrl(sessionId: String) = "/api/drafts/streaming/$sessionId/audio-chunk"
-        override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) = offline()
+        override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?, gaveWay: Boolean) = offline()
         override suspend fun sessionStatus(sessionId: String): StreamingSessionStatus = offline()
         override suspend fun legacyVoice(content: String, model: String?, aiUsage: String?, parentId: Int?, sessionId: String?, entry: String?): VoiceSessionResponse = offline()
         override suspend fun llmStatus(nodeId: Int): LLMStatus = offline()
@@ -165,6 +169,7 @@ class VoiceScreenTest {
         override fun deactivate() = Unit
         override fun startCue() = Unit
         override fun stopCue() = Unit
+        override fun keepAwake() = Unit
         override fun playErrorSound() = Unit
         override suspend fun speak(refusal: SpokenRefusal) = Unit
         override fun stopSpeaking() = Unit
@@ -267,6 +272,92 @@ class VoiceScreenTest {
         compose.onNodeWithText("Text Mode").assertIsDisplayed()
         compose.onNodeWithTag("voice.elapsed").assertDoesNotExist()
         compose.onNodeWithTag("voice.offline").assertDoesNotExist()
+    }
+
+    /** After a live conversation: Record is there, Loore notes things down, and its short text comes. */
+    @Test
+    fun theQuietEndOfALiveConversation() {
+        var turn by mutableStateOf(VoiceTurnController.Snapshot(closing = VoiceTurnController.Closing.NOTING))
+        val model = model()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                VoiceScreenContent(state(turn = turn), model, level = 0f, proposal = { _, node, _ -> Text("proposal of $node") })
+            }
+        }
+        compose.onNodeWithText("Loore is noting this down.").assertIsDisplayed()
+        compose.onNodeWithTag("voice.record").assertIsDisplayed().assertIsEnabled()
+
+        // Its words are spoken when they come: until then the screen is the same.
+        compose.runOnIdle { turn = VoiceTurnController.Snapshot(state = State.AWAITING_AUDIO, closing = VoiceTurnController.Closing.NOTING) }
+        compose.onNodeWithText("Loore is noting this down.").assertIsDisplayed()
+        compose.onNodeWithTag("voice.record").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Thinking...").assertDoesNotExist()
+        compose.onNodeWithText("What's on your mind?").assertDoesNotExist()
+
+        val text = "The question about the garden is still open."
+        compose.runOnIdle {
+            turn = VoiceTurnController.Snapshot(closing = VoiceTurnController.Closing.SAID, replyContent = text, lastReplyNodeId = 101)
+        }
+        compose.onNodeWithText("Loore is noting this down.").assertDoesNotExist()
+        compose.onNodeWithText(text).assertIsDisplayed()
+        compose.onNodeWithText("proposal of 101").assertDoesNotExist()
+        compose.onNodeWithTag("voice.record").assertIsDisplayed()
+
+        compose.runOnIdle { turn = turn.copy(replyContent = "$text\n\n### New Tasks\n- [ ] Water the beans") }
+        compose.onNodeWithText(text).assertIsDisplayed()
+        compose.onNodeWithText("proposal of 101").assertExists()
+
+        compose.runOnIdle { turn = VoiceTurnController.Snapshot() }
+        compose.onNodeWithText("What's on your mind?").assertIsDisplayed()
+    }
+
+    /** From the press on Stop on; Record opens when the server has the last words. */
+    @Test
+    fun stopAfterAnAnswerShowsTheReadyScreenAtOnce() {
+        var turn by mutableStateOf(VoiceTurnController.Snapshot(state = State.STOPPING, isLive = true, closes = true))
+        val model = model()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                VoiceScreenContent(state(turn = turn), model, level = 0f, live = { _, question -> Text("live: $question") })
+            }
+        }
+        for (state in listOf(State.STOPPING, State.TRANSCRIBING)) {
+            compose.runOnIdle { turn = turn.copy(state = state) }
+            compose.onNodeWithText("Loore is noting this down.").assertIsDisplayed()
+            compose.onNodeWithTag("voice.record").assertIsDisplayed().assertIsNotEnabled()
+            compose.onNodeWithTag("voice.stop").assertDoesNotExist()
+            compose.onNodeWithText("Thinking...").assertDoesNotExist()
+            compose.onNodeWithText("live:", substring = true).assertDoesNotExist()
+        }
+    }
+
+    /** On a page that is longer than the screen the words begin under the "Text Mode" button. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longClosingWordsBeginBelowTextMode() {
+        val text = List(80) { "The question about the garden is still open." }.joinToString(" ")
+        show(state(turn = VoiceTurnController.Snapshot(closing = VoiceTurnController.Closing.SAID, replyContent = text, lastReplyNodeId = 101)))
+        val words = compose.onNodeWithTag("voice.closing.text").getUnclippedBoundsInRoot()
+        val button = compose.onNodeWithTag("voice.textMode").getUnclippedBoundsInRoot()
+        assertTrue("words from ${words.top}, the button to ${button.bottom}", words.top >= button.bottom + 16.dp)
+        assertTrue("longer than the screen: ${words.bottom}", words.bottom > compose.onNodeWithTag("voice.screen").getUnclippedBoundsInRoot().bottom)
+    }
+
+    /** While the closing words are spoken: a reply's controls, the words, and that Loore goes on noting. */
+    @Test
+    fun theClosingWordsWhileTheyAreSpoken() {
+        show(
+            state(
+                turn = VoiceTurnController.Snapshot(
+                    state = State.PLAYING, closing = VoiceTurnController.Closing.NOTING, replyContent = "Sleep well.", lastReplyNodeId = 101,
+                ),
+                player = ChunkQueue.Snapshot(loaded = true, playing = true, time = 1.0, total = 2.0),
+            ),
+        )
+        compose.onNodeWithTag("voice.playPause").assertExists()
+        compose.onNodeWithText("Sleep well.").assertExists()
+        compose.onNodeWithText("Loore is noting this down.").assertExists()
+        compose.onNodeWithTag("voice.continue").assertExists()
     }
 
     @Test

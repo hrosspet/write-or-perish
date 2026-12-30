@@ -42,10 +42,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTag
@@ -62,9 +64,12 @@ import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.listen.Glyphs
 import org.loore.app.feature.thread.ToolApprovalDialog
+import org.loore.app.markdown.MarkdownStyle
+import org.loore.app.markdown.MarkdownView
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.UnopenedRecordings
+import org.loore.core.call.CallClosing
 import org.loore.core.feature.ProposalParser
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.ToolCallMeta
@@ -75,6 +80,7 @@ import org.loore.core.voice.VoiceAIBlock
 import org.loore.core.voice.VoiceApproval
 import org.loore.core.voice.VoiceScreenModel
 import org.loore.core.voice.VoiceTurnController
+import org.loore.core.voice.VoiceTurnController.Closing
 import org.loore.core.voice.VoiceTurnController.Phase
 
 /**
@@ -115,12 +121,12 @@ typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCal
  *
  * [inputLevel]: the microphone's level (0…1) for the bars while recording.
  * [proposal]: the reply's proposal card, shown when the reply has proposal
- * sections.
+ * sections. [onLink]: a link in Loore's closing text.
  */
 @Composable
 fun VoiceScreen(
     model: VoiceScreenModel, inputLevel: StateFlow<Float>, live: LiveRecordingSlot = { _, _ -> },
-    proposal: VoiceProposalSlot = { _, _, _ -> },
+    proposal: VoiceProposalSlot = { _, _, _ -> }, onLink: (String) -> Unit = {},
 ) {
     val turn by model.voice.snapshot.collectAsState()
     val screen by model.screen.collectAsState()
@@ -154,7 +160,7 @@ fun VoiceScreen(
         atEnd = model.player.atEnd,
         waiting = waiting.filter { it.account != null && it.account == user?.id },
     )
-    VoiceScreenContent(state, model, level, live, proposal)
+    VoiceScreenContent(state, model, level, live, proposal, onLink)
 
     // Changes waiting for approval (2026-11-12): the thread screen's dialog,
     // without "Later" and not dismissed by a tap outside, since no new turn
@@ -168,10 +174,10 @@ fun VoiceScreen(
 @Composable
 fun VoiceScreenContent(
     state: VoiceScreenState, model: VoiceScreenModel, level: Float, live: LiveRecordingSlot = { _, _ -> },
-    proposal: VoiceProposalSlot = { _, _, _ -> },
+    proposal: VoiceProposalSlot = { _, _, _ -> }, onLink: (String) -> Unit = {},
 ) {
     val c = Loore.colors
-    if (state.turn.phase == Phase.RECORDING && (state.turn.isLive || state.turn.alone != null)) {
+    if (state.turn.phase == Phase.RECORDING && !state.turn.closes && (state.turn.isLive || state.turn.alone != null)) {
         val user by model.user.collectAsState()
         Box(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
             live(state.turn, VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId))
@@ -198,7 +204,7 @@ fun VoiceScreenContent(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                PhaseContent(state, model, level, proposal)
+                PhaseContent(state, model, level, proposal, onLink)
             }
         }
         if (!large) {
@@ -208,21 +214,63 @@ fun VoiceScreenContent(
 }
 
 @Composable
-private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot) {
+private fun ColumnScope.PhaseContent(
+    state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot, onLink: (String) -> Unit,
+) {
     val draft = state.screen.interrupted
     val phase = state.turn.phase
     when {
         !state.screen.ready -> Spacer(Modifier.height(1.dp))
         draft != null && phase != Phase.RECORDING -> RecoveryBanner(draft, model)
-        phase == Phase.READY -> {
+        phase == Phase.READY || state.turn.closes -> {
             val block = state.aiBlock
+            ClosingTurn(state.turn, onLink)
             if (block != null) AIBlockView(block, state, model) else RecordingPhase(state, model, level)
+            ClosingProposal(state.turn, proposal)
         }
         phase == Phase.RECORDING -> RecordingPhase(state, model, level)
         phase == Phase.PROCESSING -> ProcessingPhase(model)
-        else -> PlaybackPhase(state, model, proposal)
+        else -> PlaybackPhase(state, model, proposal, onLink)
     }
     if (state.screen.ready && phase == Phase.READY) state.waiting.forEach { key(it.name) { WaitingRecording(it, model) } }
+}
+
+/**
+ * Over Record, and over the player, after a live conversation: the few words Loore closes
+ * with, and that it notes things down. Nothing here waits for the person.
+ */
+@Composable
+private fun ClosingTurn(turn: VoiceTurnController.Snapshot, onLink: (String) -> Unit) {
+    if (turn.closing == Closing.NONE && !turn.closes) return
+    val c = Loore.colors
+    // Below the "Text Mode" button when the page is long.
+    Spacer(Modifier.height(32.dp))
+    val content = turn.replyContent.takeIf { turn.closing != Closing.NONE }.orEmpty()
+    val said = ProposalParser.stripProposalSections(content).trim()
+    if (said.isNotEmpty()) {
+        MarkdownView(
+            said, MarkdownStyle.focal, onLink,
+            Modifier.widthIn(max = 560.dp).padding(bottom = 40.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.text"),
+        )
+    }
+    if (turn.closing == Closing.NOTING || turn.closes) {
+        Text(
+            CallClosing.NOTING_TEXT,
+            style = LooreType.sans(14.4f, FontWeight.Light),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 40.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.noting"),
+        )
+    }
+}
+
+/** What the closing turn proposes, under Record; it is complete when the turn is done. */
+@Composable
+private fun ClosingProposal(turn: VoiceTurnController.Snapshot, proposal: VoiceProposalSlot) {
+    val content = turn.replyContent ?: return
+    val nodeId = turn.lastReplyNodeId ?: return
+    if (turn.closing != Closing.SAID || !ProposalParser.hasProposalSections(content)) return
+    Box(Modifier.widthIn(max = 620.dp).fillMaxWidth().padding(top = 32.dp)) { proposal(content, nodeId, turn.toolCallsMeta) }
 }
 
 /** What was said before a recording was open and the server does not have yet ([UnopenedRecordings]); Record stays usable above it. */
@@ -261,16 +309,19 @@ private fun WaitingRecording(waiting: UnopenedRecordings.Waiting, model: VoiceSc
 private fun RecordingPhase(state: VoiceScreenState, model: VoiceScreenModel, level: Float) {
     val c = Loore.colors
     val turn = state.turn
-    val recording = turn.phase == Phase.RECORDING
+    val recording = turn.phase == Phase.RECORDING && !turn.closes
     // Under a first question without an invitation, that question (PR 883).
     val user by model.user.collectAsState()
-    Text(
-        VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId),
-        style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
-        color = c.textMuted,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(bottom = 40.dp).semantics { heading() },
-    )
+    // Right after a conversation nothing is asked: what Loore closes with stands there.
+    if (turn.closing == Closing.NONE && !turn.closes) {
+        Text(
+            VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId),
+            style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 40.dp).semantics { heading() },
+        )
+    }
     key(recording) {
         EcgView(active = recording && !turn.isPaused, showScanline = recording && !turn.isPaused, dim = !recording)
     }
@@ -313,11 +364,11 @@ private fun RecordControl(state: VoiceScreenState, model: VoiceScreenModel) {
     val c = Loore.colors
     val turn = state.turn
     when {
-        turn.phase == Phase.READY -> {
+        turn.phase == Phase.READY || turn.closes -> {
             VoiceRoundButton(
                 "Record", "voice.record", onClick = model::startRecording,
-                enabled = state.online && !turn.isGleaning && !turn.approvalWaiting,
-            ) { RecordGlyph(enabled = state.online && !turn.approvalWaiting) }
+                enabled = state.online && !turn.isGleaning && !turn.approvalWaiting && !turn.closes,
+            ) { RecordGlyph(enabled = state.online && !turn.approvalWaiting && !turn.closes) }
             ApprovalLine(state, model)
             GleanButton(state, model)
         }
@@ -368,17 +419,20 @@ private fun ProcessingPhase(model: VoiceScreenModel) {
 }
 
 @Composable
-private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot) {
+private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot, onLink: (String) -> Unit) {
     val c = Loore.colors
     val turn = state.turn
     val playing = state.player.playing
+    ClosingTurn(turn, onLink)
     EcgView(active = playing, showScanline = false, dim = !playing)
     WaveformBars(animated = playing, modifier = Modifier.padding(bottom = 24.dp))
     PlayerControls(state, model.player)
     ChapterList(state, model.player)
     val content = turn.replyContent
     val nodeId = turn.lastReplyNodeId
-    if (content != null && nodeId != null && ProposalParser.hasProposalSections(content)) {
+    if (turn.closing != Closing.NONE) {
+        ClosingProposal(turn, proposal)
+    } else if (content != null && nodeId != null && ProposalParser.hasProposalSections(content)) {
         Box(Modifier.widthIn(max = 620.dp).fillMaxWidth()) { proposal(content, nodeId, turn.toolCallsMeta) }
     }
     Spacer(Modifier.height(32.dp))

@@ -416,7 +416,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             }
             VoiceTurnController.State.STOPPING ->
                 if (hasCall && call.isSayingLast) VoiceActivityState.Phase.RECORDING else VoiceActivityState.Phase.SENDING
-            VoiceTurnController.State.TRANSCRIBING, VoiceTurnController.State.AWAITING_AUDIO -> VoiceActivityState.Phase.THINKING
+            VoiceTurnController.State.TRANSCRIBING -> if (s.closes) VoiceActivityState.Phase.SENDING else VoiceActivityState.Phase.THINKING
+            VoiceTurnController.State.AWAITING_AUDIO ->
+                if (s.phase == VoiceTurnController.Phase.READY) VoiceActivityState.Phase.READY else VoiceActivityState.Phase.THINKING
             VoiceTurnController.State.DRAINING -> if (s.awaitingNextNode) VoiceActivityState.Phase.THINKING else VoiceActivityState.Phase.REPLYING
             VoiceTurnController.State.PLAYING -> VoiceActivityState.Phase.REPLYING
             VoiceTurnController.State.DONE -> VoiceActivityState.Phase.FINISHED
@@ -429,12 +431,13 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             clockRunning = phase == VoiceActivityState.Phase.RECORDING && !s.isLive && live?.isMuted != true,
             glean = if (ready) glean else null, gleaned = ready && s.gleaningDone && phase == VoiceActivityState.Phase.READY,
             approvalWaiting = ready && s.approvalWaiting, live = live,
+            closing = s.closing == VoiceTurnController.Closing.NOTING,
         )
     }
 
     /** While it records, on an account that speaks live: the screen's word. */
     private fun liveActivity(s: VoiceTurnController.Snapshot): VoiceActivityState.Live? {
-        if (s.phase != VoiceTurnController.Phase.RECORDING || !(s.isLive || s.alone != null)) return null
+        if (s.phase != VoiceTurnController.Phase.RECORDING || s.closes || !(s.isLive || s.alone != null)) return null
         val now = call.state.value
         return VoiceActivityState.Live(
             LiveWord.of(s, now).text, isMuted = now.isMuted, isHeld = now.isOn && now.held != null, isLast = now.isLast,
@@ -514,7 +517,8 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     /** Record from the lock screen: the next turn, also while the reply plays, or a new one between turns. */
     private suspend fun recordFromLockScreen(v: VoiceTurnController) {
-        if (v.isGleaning) return
+        // The second tap of a double tap on Stop is no Record, and nothing has failed.
+        if (v.isGleaning || v.hasJustStopped) return
         if (app.spendCapped.value) {
             app.notifySpendBlocked()
             val text = org.loore.core.text.SpendCap.toastMessage(org.loore.core.text.SpendCap.Action.RECORD)
@@ -608,6 +612,8 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         sounds.startCue()
         AudioService.waiting(true)
     }
+
+    override fun keepAwake() = AudioService.waiting(true)
 
     override fun stopCue() {
         sounds.stopCue()

@@ -121,8 +121,11 @@ class CallEngine(
     }
 
     private class Ending(var reason: CallEndReason, val message: String?, val code: String?, val at: Double) {
-        /** The usual reply is asked for, as after a recording. */
+        /** The reply to Stop is asked for. */
         var stop = false
+
+        /** Nothing is unanswered or promised: only Loore's closing turn is asked for. */
+        var isEmpty = false
 
         /** The turn that asks for it. */
         var key: String? = null
@@ -543,6 +546,25 @@ class CallEngine(
 
     // The turn
 
+    /** Stop, and nothing is unanswered: Loore's closing turn is asked for. */
+    private fun sendStop() {
+        turns += 1
+        val key = "$keyPrefix$turns"
+        entry.posting = Posting(key, emptyList(), SegmentWords(), missing = false)
+        ending?.key = key
+        ending?.sentAt = now
+        // A promised change is waited for as words are.
+        ending?.isEmpty = !promised
+        command(
+            CallCommand.Turn(
+                CallTurn(
+                    key = key, text = "", parentId = parentId, replaces = null, silent = false, segments = emptyList(),
+                    missing = false, pausedAt = quietSince, final = true, promised = promised, after = null,
+                ),
+            ),
+        )
+    }
+
     private fun sendTurn(silent: Boolean = false, final: Boolean = false) {
         val earlier = entry.posting
         turns += 1
@@ -659,9 +681,9 @@ class CallEngine(
     }
 
     /**
-     * Stop: all that was not answered yet gets the usual reply, in one request.
-     * Without the words, or where some may be missing, the recording does it, as
-     * it always did. Only when all that was said is answered, there is nothing to do.
+     * Stop: one request, with all that was not answered yet; the server says whether it
+     * gets the usual reply, or Loore only closes the conversation. Without the words, or
+     * where some may be missing, the recording does it.
      */
     private fun answerStop() {
         joinLost()
@@ -675,10 +697,10 @@ class CallEngine(
             isUnwritten || (turns == 0 && !isSaid)
         ) {
             goOnRecording(CallAlone.FINALIZE)
-        } else if (isSaid || promised) {
+        } else if (isSaid) {
             sendTurn(final = true)
         } else {
-            finish()
+            sendStop()
         }
     }
 
@@ -843,6 +865,11 @@ class CallEngine(
         }
 
         ending?.let { ending ->
+            if (ending.isEmpty) {
+                // Nothing of theirs is on its way: they don't wait for a slow line.
+                if (now - ending.sentAt >= CallRules.ENDING_MS) finish()
+                return
+            }
             if (ending.key != null) {
                 if (entry.posting?.trouble == true && now - ending.sentAt >= CallRules.STOP_TROUBLE_MS) {
                     goOnRecording(CallAlone.FINALIZE)
@@ -926,9 +953,7 @@ class CallEngine(
         if (voice && offlineSince != null) lastActivity = now
         val busy = entry.posting?.let { !it.trouble } ?: (reply != null)
         if (!busy && now - lastActivity >= CallRules.NOBODY_SPOKE_MS) {
-            // What Loore promised is not lost with the silence, nor what it could
-            // not hear.
-            if (promised || isUnheard) stopCall(CallEndReason.QUIET) else endCall(CallEndReason.QUIET)
+            stopCall(CallEndReason.QUIET)
             settle()
         }
     }
@@ -1066,10 +1091,15 @@ class CallEngine(
             }
             is CallEvent.Answered -> {
                 if (entry.posting?.key != event.key) return
-                if (ending?.key == event.key) {
+                val ending = ending
+                if (ending != null && ending.key == event.key) {
                     if (event.entryId != null) entrySaved(event.entryId, null)
                     keepRecording()
-                    val how = CallOver.Answered(event.replyId, event.entryId)
+                    val how = when {
+                        event.replyId == null -> CallOver.Done(ending.reason, event.entryId, event.code)
+                        event.closing -> CallOver.Closing(event.replyId, event.entryId, event.aloud, ending.reason)
+                        else -> CallOver.Answered(event.replyId, event.entryId)
+                    }
                     command(CallCommand.Over(how))
                     isOver(how)
                     return
@@ -1091,6 +1121,7 @@ class CallEngine(
                 if (entry.posting?.key != event.key) return
                 if (event.entryId != null) entrySaved(event.entryId, null) else entry.posting = null
                 if (reply?.key == event.key) reply = null
+                if (ending?.isEmpty == true) return finish()
                 if (ending?.key == event.key) {
                     if (event.entryId == null && entry.segments.isNotEmpty()) return goOnRecording(CallAlone.FINALIZE)
                     keepRecording()
@@ -1307,6 +1338,7 @@ class CallEngine(
             words = words.takeUnless { speaking != null || it.isEmpty() }, loore = loore,
             note = note, over = over, node = reply?.id ?: entry.id ?: last?.id,
             isLast = stopAt != null && speaking != null,
+            hasAnswered = last != null || speaking != null,
         )
     }
 

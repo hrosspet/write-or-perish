@@ -166,6 +166,9 @@ class CallSession(
     /** Of the turn that Stop sent. */
     private var finalKey: String? = null
 
+    /** The server learns how far Loore was heard. */
+    private var interrupting = CallLater(Unit)
+
     /** The recording has ended with the listening, and the server has it. */
     private var stopped = CallLater(Unit)
 
@@ -278,7 +281,11 @@ class CallSession(
             }
             CallCommand.Louder -> player.louder()
             CallCommand.Silence -> player.silence()
-            is CallCommand.Stop -> server.stopReply(command.replyId, command.heard, command.ended)
+            is CallCommand.Stop -> {
+                val told = CallLater<Unit>()
+                interrupting = told
+                server.stopReply(command.replyId, command.heard, command.ended) { told.set(Unit) }
+            }
             CallCommand.Deaf -> {
                 microphoneOff()
                 onMicrophoneOff?.invoke()
@@ -328,7 +335,7 @@ class CallSession(
                 if (turn.promised) put("promised", true)
                 turn.after?.let { put("after", it) }
             }
-            server.sendTurn(
+            fun send() = server.sendTurn(
                 body,
                 onTrouble = { dispatch(CallEvent.Trouble(key)) },
                 // Its words went with Stop's turn, or are the recording's now.
@@ -342,6 +349,9 @@ class CallSession(
                     turnAnswered(key, answer)
                 }
             }
+            // Loore's closing turn reads how far its last answer was heard. Words are sent at
+            // once: the app may be closed.
+            if (turn.final && turn.text.isEmpty()) time.within(STOPPED_WITHIN_MS, interrupting) { send() } else send()
         }
     }
 
@@ -351,7 +361,11 @@ class CallSession(
             dispatch(CallEvent.Refused(key, message, answer.ends, answer.entryId, answer.code))
         } else {
             timing.answered(key, answer.replyId)
-            dispatch(CallEvent.Answered(key, answer.entryId, answer.replyId, answer.text, answer.then))
+            dispatch(
+                CallEvent.Answered(
+                    key, answer.entryId, answer.replyId, answer.text, answer.then, answer.closing, answer.aloud, answer.code,
+                ),
+            )
         }
     }
 
@@ -675,6 +689,9 @@ class CallSession(
 
         /** So long the end waits for the recording's last sound to arrive. */
         const val SAVED_WITHIN_MS = 5000.0
+
+        /** And a Stop with nothing unanswered for the answer that it has interrupted. */
+        const val STOPPED_WITHIN_MS = 1000.0
 
         /** And for the answered part to be let go of. */
         const val LET_GO_WITHIN_MS = 2000.0

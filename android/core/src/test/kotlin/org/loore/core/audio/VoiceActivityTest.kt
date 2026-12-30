@@ -9,6 +9,16 @@ import org.loore.core.audio.VoiceActivityState.Phase
 
 /** The notification's texts and buttons (the iPhone's Live Activity table, design §3.18). */
 class VoiceActivityTest {
+    /** After a live conversation Record is there at once, and Loore still notes things down. */
+    @Test
+    fun readyWhileLooreCloses() {
+        val state = VoiceActivityState(Phase.READY, closing = true)
+        assertEquals("Loore is noting this down", state.title)
+        assertEquals(listOf(Button.RECORD), state.buttons)
+        assertEquals("Record", state.recordLabel)
+        assertEquals("Loore is replying", VoiceActivityState(Phase.REPLYING, closing = true).title)
+    }
+
     @Test
     fun eachPhaseHasTheLiveActivitysTextsAndButtons() {
         val recording = VoiceActivityState(Phase.RECORDING, elapsed = 83, clockRunning = true)

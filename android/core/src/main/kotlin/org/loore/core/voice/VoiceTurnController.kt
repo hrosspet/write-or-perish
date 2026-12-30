@@ -27,11 +27,13 @@ import org.loore.core.audio.UploadOutcome
 import org.loore.core.audio.VoiceRecorder
 import org.loore.core.call.CallAlone
 import org.loore.core.call.CallAlong
+import org.loore.core.call.CallClosing
 import org.loore.core.call.CallEndReason
 import org.loore.core.call.CallOutcome
 import org.loore.core.call.CallOver
 import org.loore.core.feature.ToolApproval
 import org.loore.core.json.LooreJson
+import org.loore.core.json.boolValue
 import org.loore.core.json.intValue
 import org.loore.core.json.string
 import org.loore.core.model.GleanSources
@@ -99,6 +101,17 @@ class VoiceTurnController(
         /** The queue ran out while more audio is being generated. */
         DRAINING,
         DONE,
+    }
+
+    /** Loore's last turn after a live conversation ([beginClosing]). */
+    enum class Closing {
+        NONE,
+
+        /** It is being made; its words may be there already ([Snapshot.replyContent]). */
+        NOTING,
+
+        /** It is done, and has left words. */
+        SAID,
     }
 
     /** The web Voice page's phases. */
@@ -181,8 +194,15 @@ class VoiceTurnController(
         val isLive: Boolean = false,
         /** Why the recording goes on without the live conversation it was to be; null for any other. */
         val alone: CallAlone? = null,
+        /**
+         * Stop has ended a live conversation in which Loore has answered. For the person the
+         * reflection is done: the screen is the ready one, whose Record opens as soon as the
+         * server has the last words ([Closing] follows).
+         */
+        val closes: Boolean = false,
         /** Stop was pressed while the server still opens the live recording: it follows as soon as that is open. */
         val isStopWaiting: Boolean = false,
+        val closing: Closing = Closing.NONE,
         /**
          * The Voice screen opens the approval dialog now; it calls
          * [approvalDialogOpened] when it does. Set once the reply's audio has
@@ -194,7 +214,8 @@ class VoiceTurnController(
             get() = when (state) {
                 State.IDLE -> Phase.READY
                 State.STARTING, State.RECORDING, State.STOPPING -> Phase.RECORDING
-                State.TRANSCRIBING, State.AWAITING_AUDIO -> Phase.PROCESSING
+                State.TRANSCRIBING -> Phase.PROCESSING
+                State.AWAITING_AUDIO -> if (closing == Closing.NONE) Phase.PROCESSING else Phase.READY
                 State.DRAINING -> if (awaitingNextNode) Phase.PROCESSING else Phase.PLAYBACK
                 State.PLAYING, State.DONE -> Phase.PLAYBACK
             }
@@ -255,7 +276,12 @@ class VoiceTurnController(
         get() = _snapshot.value.state
         private set(value) {
             val old = _snapshot.value.state
-            mutate { it.copy(state = value, isStopWaiting = it.isStopWaiting && value == State.STARTING) }
+            mutate {
+                it.copy(
+                    state = value, isStopWaiting = it.isStopWaiting && value == State.STARTING,
+                    closes = it.closes && (value == State.STOPPING || value == State.TRANSCRIBING),
+                )
+            }
             // Nothing records any more.
             if (phase != Phase.RECORDING) endLive()
             // The approval dialog waits for the reply's audio to end (or for any
@@ -327,6 +353,12 @@ class VoiceTurnController(
     var alone: CallAlone?
         get() = _snapshot.value.alone
         private set(value) = mutate { it.copy(alone = value) }
+    private var closes: Boolean
+        get() = _snapshot.value.closes
+        set(value) = mutate { it.copy(closes = value) }
+    var closing: Closing
+        get() = _snapshot.value.closing
+        private set(value) = mutate { it.copy(closing = value) }
 
     val phase: Phase get() = _snapshot.value.phase
     val isStopping: Boolean get() = _snapshot.value.isStopping
@@ -358,7 +390,16 @@ class VoiceTurnController(
      * conversation is saved: Text mode starts afresh then. (2026-12-15: Text
      * Mode right after a reply was heard opened a fresh Text mode.)
      */
-    val textModeNodeId: Int? get() = textModeReplyId ?: lastReplyNodeId ?: threadParentId
+    val textModeNodeId: Int?
+        get() {
+            // A closing turn without a word yet may go away.
+            val place = closingPlace.takeIf { closing == Closing.NOTING && replyContent == null }
+            return place ?: textModeReplyId ?: lastReplyNodeId ?: threadParentId
+        }
+
+    /** What Loore's closing turn stands under, and when the server last answered about it. */
+    private var closingPlace: Int? = null
+    private var closingAnsweredAt = 0.0
 
     /**
      * The turn's reply for Text Mode: named with [currentNodeId], but dropped when
@@ -403,7 +444,7 @@ class VoiceTurnController(
             value?.onOver = ::liveOver
             value?.onTaken = { began -> if (began) systemInterruptionBegan() else systemInterruptionEnded() }
             value?.onHeadsetLost = { headsetMicLost() }
-            value?.onSaidLast = { if (isLive && state == State.STOPPING) cueOn() }
+            value?.onSaidLast = { if (isLive && state == State.STOPPING) waitForStop() }
         }
 
     /** Something that was said is only in an interrupted recording: the owner looks for it, to offer it. */
@@ -493,6 +534,13 @@ class VoiceTurnController(
      * names the reply.
      */
     private var wasLive = false
+
+    /** When Stop was pressed in a live conversation: Record is there again soon, and a double tap must not press it. */
+    private var liveStoppedAt = Double.NEGATIVE_INFINITY
+    val hasJustStopped: Boolean get() = now() - liveStoppedAt in 0.0..RECORD_AFTER_STOP
+
+    /** This recording was gone on with: a live conversation that it may have been is over, and Stop brings the usual reply. */
+    private var isContinued = false
 
     /** The recorder was left, not stopped: the live conversation ends with the screen. */
     private var isLeaving = false
@@ -601,6 +649,7 @@ class VoiceTurnController(
             state = State.IDLE
             audio.deactivate()
         }
+        leaveClosing()
         threadParentId = parentId
         lastReplyNodeId = null
         // A turn that ended in an error leaves its reply named: it belongs to
@@ -646,7 +695,7 @@ class VoiceTurnController(
      * thread is known to be too long for another reply ([newTurnRefusal]).
      */
     fun start() {
-        if ((state != State.IDLE && state != State.DONE) || isGleaning || newTurnRefusal != null) return
+        if (hasJustStopped || isGleaning || newTurnRefusal != null || !isFree()) return
         beginRecording(null)
     }
 
@@ -664,7 +713,7 @@ class VoiceTurnController(
 
     /** Recovery banner "Continue recording" (web `handleResumeSession`). */
     fun resumeInterrupted(draft: InterruptedDraft) {
-        if (state != State.IDLE && state != State.DONE) return
+        if (!isFree()) return
         val mime = draft.streamingMimeType
         if (mime != null && mime != "audio/mp4") {
             notices.toast(OTHER_FORMAT_MESSAGE, 8.0)
@@ -682,6 +731,7 @@ class VoiceTurnController(
         textModeReplyId = null
         generation += 1
         val gen = generation
+        leaveClosing()
         state = State.STARTING
         hasError = false
         isPaused = false
@@ -710,6 +760,7 @@ class VoiceTurnController(
             return
         }
         wasLive = isLive
+        isContinued = draft != null && this@VoiceTurnController.live?.isOffered == true
         recorder.storeOnly = isLive
         flowJob = launch {
             val sid: String
@@ -874,7 +925,7 @@ class VoiceTurnController(
             if (how.why == CallAlone.FINALIZE) {
                 // Also when nobody pressed Stop: three minutes without a word.
                 beginStopping()
-                cueOn()
+                waitForStop()
                 finalizeRecording(generation)
             } else {
                 audio.refreshNowPlaying()
@@ -887,18 +938,23 @@ class VoiceTurnController(
         outcome.node?.let { threadParentId = it }
         when (how) {
             is CallOver.Answered -> {
-                val replyId = how.replyId
-                if (replyId == null) {
-                    liveEnded()
-                    return
-                }
+                replyKnown(how.replyId, how.entryId ?: outcome.node)
                 // As after a recording: the usual reply is on its way.
+                closes = false
                 cueOn()
-                turnUserNodeId = how.entryId ?: outcome.node
-                entrySaved()
-                timing.setTurnNode(replyId)
-                timing.mark("llm_node_known")
-                beginReply(replyId, generation)
+                beginReply(how.replyId, generation)
+            }
+            is CallOver.Closing -> {
+                if (how.why == CallEndReason.QUIET) notices.toast(NOBODY_SPOKE_MESSAGE, 8.0)
+                replyKnown(how.replyId, how.entryId ?: outcome.node)
+                beginClosing(how.replyId, how.aloud)
+            }
+            is CallOver.Done -> {
+                if (how.why == CallEndReason.QUIET) notices.toast(NOBODY_SPOKE_MESSAGE, 8.0)
+                if (how.entryId != null) entrySaved()
+                liveEnded()
+                // It may have been left out because a change waits for the person.
+                if (how.code != null) launch { refreshApprovals(openDialog = true) }
             }
             is CallOver.Refused -> {
                 if (how.entryId != null) entrySaved()
@@ -914,6 +970,13 @@ class VoiceTurnController(
             }
             is CallOver.Recording, CallOver.Left -> liveEnded()
         }
+    }
+
+    private fun replyKnown(replyId: Int, entryId: Int?) {
+        turnUserNodeId = entryId
+        entrySaved()
+        timing.setTurnNode(replyId)
+        timing.mark("llm_node_known")
     }
 
     /** Nothing is unanswered: ready again, under what was said last. */
@@ -1183,6 +1246,7 @@ class VoiceTurnController(
         }
         if (state == State.STOPPING && isLive && live?.isSayingLast == true) {
             // Once more: Loore is to be silent.
+            liveStoppedAt = now()
             live?.stop()
             return
         }
@@ -1190,13 +1254,20 @@ class VoiceTurnController(
         beginStopping()
         // A live conversation sends what has no answer yet, and says how it goes on ([liveOver]).
         if (isLive && live?.stop() == true) {
+            liveStoppedAt = now()
             // Not over Loore's voice, when it had just begun and says its answer to the end.
-            if (state == State.STOPPING && live?.isSayingLast != true) cueOn()
+            if (state == State.STOPPING && live?.isSayingLast != true) waitForStop()
             return
         }
         // The cue first, so audio never stops between the mic and the reply.
         cueOn()
         finalizeRecording(generation)
+    }
+
+    /** Stop of a live conversation: Loore thinks, or for the person it is done when it has answered before. */
+    private fun waitForStop() {
+        closes = live?.hasAnswered == true
+        cueOn()
     }
 
     private fun beginStopping() {
@@ -1211,6 +1282,7 @@ class VoiceTurnController(
 
     private fun finalizeRecording(gen: Int) {
         val sid = sessionId ?: return
+        val gaveWay = isContinued || (alone != null && alone != CallAlone.FINALIZE)
         // Its last chunks are transcribed with the rest.
         recorder.storeOnly = false
         // Started even when the turn is left before it runs (as a Swift task
@@ -1252,7 +1324,7 @@ class VoiceTurnController(
                 return@launch
             }
             val finalized = attempt {
-                backend.finalize(sid, outcome.totalForFinalize, threadParentId, model(), entry)
+                backend.finalize(sid, outcome.totalForFinalize, threadParentId, model(), entry, gaveWay)
             }
             val error = finalized.exceptionOrNull()
             when {
@@ -1357,20 +1429,28 @@ class VoiceTurnController(
     /** The recording is gone from the server because Stop was answered there: it names the entry and the reply. */
     private fun liveAnswerFound(error: ApiError, sid: String, gen: Int): Boolean {
         if (gen != generation) return false
-        return liveAnswer(error.body?.extra?.get("llm_node_id")?.intValue, error.body?.extra?.get("user_node_id")?.intValue, sid)
+        val extra = error.body?.extra ?: return false
+        return liveAnswer(
+            extra["llm_node_id"]?.intValue, extra["user_node_id"]?.intValue,
+            extra["closing"]?.boolValue == true, extra["aloud"]?.boolValue == true, sid,
+        )
     }
 
-    private fun liveAnswer(replyId: Int?, entryId: Int?, sid: String): Boolean {
-        if (replyId == null && entryId == null) return false
+    private fun liveAnswer(replyId: Int?, entryId: Int?, closing: Boolean, aloud: Boolean, sid: String): Boolean {
+        if (replyId == null && entryId == null) {
+            if (closing) liveEnded()
+            return closing
+        }
         recorder.forget(sid)
         turnUserNodeId = entryId
         entrySaved()
+        if (closing) entryId?.let { threadParentId = it }
         if (replyId != null) {
             timing.setTurnNode(replyId)
             timing.mark("llm_node_known")
-            beginReply(replyId, generation)
+            if (closing) beginClosing(replyId, aloud) else beginReply(replyId, generation)
         } else {
-            notices.toast(SAVED_WITHOUT_REPLY_MESSAGE, 8.0)
+            if (!closing) notices.toast(SAVED_WITHOUT_REPLY_MESSAGE, 8.0)
             threadParentId = entryId
             liveEnded()
         }
@@ -1379,10 +1459,16 @@ class VoiceTurnController(
 
     private suspend fun transcriptReady(status: StreamingSessionStatus, sid: String, gen: Int) {
         val text = status.content.trim()
+        if (status.closing) {
+            // The recording may have had no words, which is said, and Loore closes all the same.
+            status.warning?.let { notices.toast(it, 8.0) }
+            liveAnswer(status.llmNodeId, status.userNodeId, closing = true, aloud = status.aloud, sid = sid)
+            return
+        }
         // After a live conversation there may be an answer without new words, or an entry that got none.
         val isAnswered = wasLive && (status.llmNodeId != null || status.userNodeId != null)
         if (text.isEmpty() && isAnswered && status.warning == null) {
-            liveAnswer(status.llmNodeId, status.userNodeId, sid)
+            liveAnswer(status.llmNodeId, status.userNodeId, closing = false, aloud = false, sid = sid)
             return
         }
         if (text.isEmpty() && !isAnswered) {
@@ -1475,6 +1561,130 @@ class VoiceTurnController(
         }
     }
 
+    // MARK: The end of a live conversation
+
+    /**
+     * Loore's closing turn after a conversation it took part in: a few words, then it notes
+     * things down in silence. For the person the reflection is done, so Record is back at
+     * once. With [aloud] the words are played as a reply is when they come ([CallClosing]).
+     */
+    private fun beginClosing(replyId: Int, aloud: Boolean) {
+        val turn = CallClosing(replyId, placeId = threadParentId, aloud = aloud)
+        closingPlace = threadParentId
+        cueOff()
+        gleanAnchor = null
+        initialResume = false
+        currentNodeId = replyId
+        textModeReplyId = replyId
+        nodes[replyId] = NodeTrack()
+        showClosing(turn.view, replyId)
+        if (aloud) {
+            state = State.AWAITING_AUDIO
+            cueOn()
+            startReconcile(generation)
+            audio.refreshNowPlaying()
+        } else {
+            timing.endTurn()
+            finishQuietly()
+        }
+        followClosing(turn, generation)
+    }
+
+    private fun showClosing(view: CallClosing.View, replyId: Int) {
+        if (view.text != null) lastReplyNodeId = replyId
+        threadParentId = view.parent
+        replyContent = view.text
+        toolCallsMeta = view.meta
+        // Nothing (more) is said: its speech is not listened for any longer, and what is
+        // playing is heard to its end.
+        val isSilent = !view.plays || (view.isOver && view.text == null)
+        if (isSilent && (state == State.AWAITING_AUDIO || state == State.PLAYING || state == State.DRAINING)) finishGenerating()
+        closing = if (view.line) Closing.NOTING else if (view.text != null) Closing.SAID else Closing.NONE
+    }
+
+    private fun followClosing(turn: CallClosing, gen: Int) {
+        val replyId = turn.replyId
+        llmJob?.cancel()
+        llmJob = launch {
+            // Counted in questions, not on the clock, which goes on while the phone sleeps.
+            var left = (timings.llmGiveUp / timings.llmPoll).toInt()
+            closingAnsweredAt = now()
+            while (!turn.view.isOver) {
+                val result = attempt { backend.llmStatus(replyId) }
+                if (gen != generation || !isActive) return@launch
+                val status = result.getOrNull()
+                val error = (result.exceptionOrNull() as? ApiError)?.status
+                left -= 1
+                val isLate = isClosingLate
+                if (status != null) closingAnsweredAt = now()
+                when {
+                    status != null ->
+                        turn.status(status.status?.raw, status.content, if (isLate) false else status.aloud, status.toolCallsMeta)
+                    error == 404 || error == 410 -> turn.gone()
+                    isLate -> turn.lost()
+                }
+                if (left <= 0) turn.lost()
+                val view = turn.view
+                showClosing(view, replyId)
+                if (view.isOver) {
+                    closingOver(status, view, replyId)
+                } else {
+                    if (status != null && view.plays) attachWhenSpoken(status, replyId, gen)
+                    delay(millis(timings.llmPoll))
+                }
+            }
+        }
+    }
+
+    /** All of it is done: what it proposes waits for the person, as any reply's does. */
+    private suspend fun closingOver(status: LLMStatus?, view: CallClosing.View, replyId: Int) {
+        gleanAnchor = threadParentId
+        if (view.text == null) textModeReplyId = null
+        audio.refreshNowPlaying()
+        // No more answers: what has not begun to sound is not said any more.
+        if (status == null && state == State.AWAITING_AUDIO) finishGenerating()
+        if (status?.status != TaskStatus.COMPLETED) return
+        toastWarnings(status.warnings)
+        noteThreadLength(status.threadLength, status.threadLengthMessage)
+        launch { refreshApprovals(replyId, openDialog = true) }
+        val track = nodes[replyId] ?: return
+        track.completed = view.plays
+        track.content = view.text
+        if (view.plays && needsTTS(track, status)) triggerTTS(replyId, generation)
+    }
+
+    /** The server was silent for long (no connection, the phone asleep): nothing begins to sound so long after Stop. */
+    private val isClosingLate: Boolean get() = now() - closingAnsweredAt > timings.llmErrorGiveUp
+
+    private fun isTooLateToSpeak(): Boolean {
+        if (closing == Closing.NONE || turnHasAudio || !isClosingLate) return false
+        finishGenerating()
+        return true
+    }
+
+    /** Its words stand in the thread; what they said on the screen goes. */
+    private fun leaveClosing() {
+        if (closing == Closing.NONE) return
+        llmJob?.cancel()
+        closing = Closing.NONE
+        replyContent = null
+        toolCallsMeta = null
+    }
+
+    /**
+     * Whether a recording may begin: between two turns, and during Loore's closing words.
+     * Those still to come are never spoken then; and they may have begun after the tap on
+     * Record, while the phone asked for the microphone.
+     */
+    private fun isFree(): Boolean {
+        if (closing != Closing.NONE && (state == State.AWAITING_AUDIO || state == State.PLAYING || state == State.DRAINING)) {
+            timing.endTurn()
+            resetTurn(keepQueue = false)
+            state = State.IDLE
+        }
+        return state == State.IDLE || state == State.DONE
+    }
+
     // MARK: Reply
 
     /**
@@ -1484,6 +1694,7 @@ class VoiceTurnController(
     fun resumeReply(nodeId: Int, parentId: Int?) {
         if (state != State.IDLE && state != State.DONE) return
         generation += 1
+        leaveClosing()
         initialResume = true
         threadParentId = parentId
         // A resumed reply belongs to a thread with messages; Glean waits for it.
@@ -1496,7 +1707,10 @@ class VoiceTurnController(
     }
 
     private fun beginReply(nodeId: Int, gen: Int) {
+        val wasToClose = closes
         state = State.AWAITING_AUDIO
+        // Loore was to close, but an answer that was never heard comes first: they do wait for it.
+        if (wasToClose) cueOn()
         currentNodeId = nodeId
         textModeReplyId = nodeId
         nodes[nodeId] = NodeTrack()
@@ -1541,14 +1755,12 @@ class VoiceTurnController(
     /** Returns true when polling for this node can stop. */
     private suspend fun handleLLMStatus(status: LLMStatus, nodeId: Int, gen: Int): Boolean {
         val track = nodes[nodeId] ?: return true
-        val terminal = (status.status ?: TaskStatus.PENDING).isTerminal
-        // Attach as soon as TTS is pending/processing (the server chain sets
-        // pending at node creation) or the reply is spoken while written.
-        if (!track.attached && !terminal &&
-            (status.ttsStreaming || status.ttsTaskStatus == TaskStatus.PENDING || status.ttsTaskStatus == TaskStatus.PROCESSING)
-        ) {
-            attachTTS(nodeId, gen)
+        if (status.closing && !turnHasAudio) {
+            // Known only now: the recording was finalized, or the screen was opened under it.
+            beginClosing(nodeId, status.aloud == true)
+            return true
         }
+        attachWhenSpoken(status, nodeId, gen)
         when (status.status) {
             TaskStatus.COMPLETED -> {
                 track.completed = true
@@ -1585,9 +1797,7 @@ class VoiceTurnController(
                 }
                 // A reply spoken while written already streams its audio: no POST
                 // /tts (web useVoiceSession skips it for streamed nodes, M9).
-                if (!track.allComplete && !track.restDelivered && !(track.attached && status.ttsStreaming)) {
-                    triggerTTS(nodeId, gen)
-                }
+                if (needsTTS(track, status)) triggerTTS(nodeId, gen)
                 return true
             }
             TaskStatus.FAILED -> {
@@ -1627,6 +1837,21 @@ class VoiceTurnController(
             else -> return false
         }
     }
+
+    /**
+     * Attach as soon as TTS is pending/processing (the server chain sets
+     * pending at node creation) or the reply is spoken while written.
+     */
+    private fun attachWhenSpoken(status: LLMStatus, nodeId: Int, gen: Int) {
+        val isWritten = (status.status ?: TaskStatus.PENDING).isTerminal
+        val tts = status.ttsTaskStatus
+        if (nodes[nodeId]?.attached != false || isWritten) return
+        if (status.ttsStreaming || tts == TaskStatus.PENDING || tts == TaskStatus.PROCESSING) attachTTS(nodeId, gen)
+    }
+
+    /** A written reply whose speech has neither come nor is on its way. */
+    private fun needsTTS(track: NodeTrack, status: LLMStatus): Boolean =
+        !track.allComplete && !track.restDelivered && !(track.attached && status.ttsStreaming)
 
     /** `POST /tts` once when the node completes without `all_complete` (idempotent). */
     private suspend fun triggerTTS(nodeId: Int, gen: Int) {
@@ -1729,7 +1954,7 @@ class VoiceTurnController(
 
     private fun handleChunk(nodeId: Int, chunk: TTSStreamEvent.Chunk) {
         val track = nodes[nodeId] ?: return
-        if (track.restDelivered) return
+        if (track.restDelivered || isTooLateToSpeak()) return
         if (!receivedChunks.add("$nodeId:${chunk.chunkIndex}")) return
         track.sseDelivered = true
         track.highestChunk = max(track.highestChunk ?: chunk.chunkIndex, chunk.chunkIndex)
@@ -1766,12 +1991,16 @@ class VoiceTurnController(
             audio.queue.renameChapter(index, title)
             track?.provisionalChunk = null
         }
-        val next = complete.continuationNodeId ?: track?.continuation
-        if (next != null) {
-            advanceChain(next, gen)
-            return
+        speechOver(nodeId, complete.continuationNodeId ?: track?.continuation, gen)
+    }
+
+    /** All of this node's speech is in the queue. After Loore's closing words nothing more is said ([followClosing]). */
+    private fun speechOver(nodeId: Int, next: Int?, gen: Int) {
+        when {
+            closing != Closing.NONE -> finishGenerating()
+            next != null -> advanceChain(next, gen)
+            else -> finishReply(nodeId, gen)
         }
-        finishReply(nodeId, gen)
     }
 
     /**
@@ -1838,6 +2067,8 @@ class VoiceTurnController(
         sseJob?.cancel()
         reconcileJob?.cancel()
         audio.queue.generatingTTS = false
+        // Closing words that could not be spoken stand on the ready screen.
+        if (closing != Closing.NONE && !turnHasAudio) return finishQuietly()
         if (!turnHasAudio || awaitingNextNode || !audio.queue.hasAudio || state == State.AWAITING_AUDIO) {
             // Nothing (more) to play: leave "Thinking…".
             awaitingNextNode = false
@@ -1864,6 +2095,7 @@ class VoiceTurnController(
 
     /** The node's whole TTS file (POST /tts 200, a JSON stream answer, or REST recovery). */
     private fun deliverFull(nodeId: Int, url: String, gen: Int) {
+        if (isTooLateToSpeak()) return
         nodes[nodeId]?.restDelivered = true
         val title = ChapterTitle.from(nodes[nodeId]?.content)
         if (turnHasAudio) {
@@ -1875,8 +2107,7 @@ class VoiceTurnController(
         }
         awaitingNextNode = false
         state = State.PLAYING
-        val next = nodes[nodeId]?.continuation
-        if (next != null) advanceChain(next, gen) else finishReply(nodeId, gen)
+        speechOver(nodeId, nodes[nodeId]?.continuation, gen)
         audio.refreshNowPlaying()
     }
 
@@ -1902,6 +2133,11 @@ class VoiceTurnController(
             return
         }
         track.failureHandled = true
+        if (closing != Closing.NONE) {
+            // They are on the screen and in the thread: no alarm after a reflection that is done.
+            finishGenerating()
+            return
+        }
         textModeReplyId = null
         closeStream()
         if (turnHasAudio) {
@@ -2051,6 +2287,8 @@ class VoiceTurnController(
      * wait's cue budget (`timings.cueCap`, M12).
      */
     private fun cueOn() {
+        // After a conversation nobody is told to wait; the phone only stays awake for the closing words.
+        if (closes || closing != Closing.NONE) return audio.keepAwake()
         if (cueSince != null) {
             audio.startCue()
             return
@@ -2486,6 +2724,7 @@ class VoiceTurnController(
         turnHasAudio = false
         awaitingNextNode = false
         isPaused = false
+        closing = Closing.NONE
         replyContent = null
         toolCallsMeta = null
     }
@@ -2701,6 +2940,9 @@ class VoiceTurnController(
         private const val ANNOUNCEMENT_POLL_MS = 50L
 
         const val START_FAILED_MESSAGE = "Could not start recording. Please try again."
+
+        /** INTRODUCED CONSTANT (the web's): the second tap of a double tap on Stop comes within this many seconds, and is no Record. */
+        const val RECORD_AFTER_STOP = 0.6
 
         /** In its place when the microphone had heard something before the start failed. */
         const val SAID_IS_KEPT_MESSAGE = "Loore can't be reached right now. What you said is kept and will be sent later."

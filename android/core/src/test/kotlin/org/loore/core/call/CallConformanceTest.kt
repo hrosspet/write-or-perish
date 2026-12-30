@@ -21,6 +21,7 @@ import org.loore.core.json.bool
 import org.loore.core.json.double
 import org.loore.core.json.int
 import org.loore.core.json.string
+import org.loore.core.model.ToolCallMeta
 import java.io.File
 import kotlin.math.abs
 
@@ -77,8 +78,10 @@ class CallConformanceTest {
             "microphone" -> CallEvent.Microphone(json.bool("ok") ?: false, json.string("blocked"))
             "mute" -> CallEvent.Mute
             "unmute" -> CallEvent.Unmute
-            "answered" ->
-                CallEvent.Answered(key, json.int("entryId"), json.int("replyId"), json.string("text"), json.string("then"))
+            "answered" -> CallEvent.Answered(
+                key, json.int("entryId"), json.int("replyId"), json.string("text"), json.string("then"),
+                json.bool("closing") ?: false, json.bool("aloud") ?: false, json.string("code"),
+            )
             "trouble" -> CallEvent.Trouble(key)
             "taken" -> CallEvent.Taken(key)
             "refused" -> CallEvent.Refused(
@@ -144,12 +147,21 @@ class CallConformanceTest {
         }
         is CallCommand.Over -> obj(
             "type" to "over", *plain(command.how),
-            *(if (command.how is CallOver.Recording) arrayOf("parentId" to command.parentId) else emptyArray()),
+            *((command.how as? CallOver.Recording)?.let {
+                arrayOf("parentId" to command.parentId, *(if (it.gaveWay) arrayOf("gaveWay" to true) else emptyArray()))
+            } ?: emptyArray()),
         )
     }
 
     private fun plain(how: CallOver): Array<Pair<String, Any?>> = when (how) {
         is CallOver.Answered -> arrayOf("reason" to "answered", "replyId" to how.replyId, "entryId" to how.entryId)
+        is CallOver.Closing -> arrayOf(
+            "reason" to "answered", "replyId" to how.replyId, "entryId" to how.entryId, "closing" to true,
+            "aloud" to how.aloud, "why" to how.why.raw,
+        )
+        is CallOver.Done -> arrayOf(
+            "reason" to how.why.raw, "entryId" to how.entryId, *(how.code?.let { arrayOf("code" to it) } ?: emptyArray()),
+        )
         is CallOver.Refused ->
             arrayOf("reason" to "refused", "message" to how.message, "code" to how.code, "entryId" to how.entryId)
         is CallOver.Recording -> arrayOf("reason" to "recording", "why" to how.why.raw)
@@ -229,6 +241,41 @@ class CallConformanceTest {
         val calls = recorded("calls").getValue("calls").jsonArray.map { it.jsonObject }
         assertTrue("${calls.size} calls", calls.size > 15)
         nothingDiffers(calls.mapNotNull(::replay))
+    }
+
+    /** The screen after Stop, while Loore makes its closing turn. */
+    @Test
+    fun theClosingTurn() {
+        val cases = recorded("closing").getValue("closings").jsonArray.map { it.jsonObject }
+        assertTrue("${cases.size} cases", cases.size >= 10)
+        nothingDiffers(cases.mapNotNull(::replayClosing))
+    }
+
+    private fun meta(json: JsonElement?): List<ToolCallMeta>? = (json as? JsonArray)?.map { ToolCallMeta.from(it.jsonObject) }
+
+    private fun replayClosing(case: JsonObject): String? {
+        val start = case.getValue("start").jsonObject
+        val closing = CallClosing(start.int("replyId")!!, start.int("placeId"), start.bool("aloud") ?: false)
+        fun differs(at: String, web: JsonObject): String? {
+            val view = closing.view
+            val theirs = CallClosing.View(
+                web.bool("line")!!, web.string("text"), meta(web["meta"]), web.bool("plays")!!, web.int("parent")!!, web.bool("isOver")!!,
+            )
+            return if (view == theirs) null else "${case.string("name")}, $at\n  the web: $theirs\n  here: $view"
+        }
+        differs("before", case.getValue("begins").jsonObject)?.let { return it }
+        case.getValue("steps").jsonArray.forEachIndexed { i, step ->
+            val event = step.jsonArray[0].jsonObject
+            when (val type = event.string("type")) {
+                "status" -> closing.status(event.string("status"), event.string("content"), event.bool("aloud"), meta(event["meta"]))
+                "gone" -> closing.gone()
+                "lost" -> closing.lost()
+                "record" -> closing.record()
+                else -> error("unknown event $type")
+            }
+            differs("step $i: $event", step.jsonArray[1].jsonObject)?.let { return it }
+        }
+        return null
     }
 
     // The words

@@ -98,6 +98,8 @@ class CallController(
     override var onTaken: ((Boolean) -> Unit)? = null
     override var onHeadsetLost: (() -> Unit)? = null
     override var onSaidLast: (() -> Unit)? = null
+    override var hasAnswered = false
+        private set
     override val isSayingLast: Boolean get() = session != null && now.isLast
 
     /** Other sound stops. */
@@ -174,6 +176,7 @@ class CallController(
 
     override fun press(nodeId: Int?): Boolean {
         reset()
+        hasAnswered = false
         if (gaveUp >= MOST_GIVEN_UP) return false
         willStart()
         val mixer = CallMixer()
@@ -289,6 +292,7 @@ class CallController(
         }
         val wasLast = now.isLast
         now = now.copy(phase = phase, picture = view)
+        hasAnswered = hasAnswered || view.hasAnswered
         if (wasLast && view.state == CallPicture.State.ENDING) onSaidLast?.invoke()
         val newest = view.node
         if (newest != null && newest != node) {
@@ -318,10 +322,16 @@ class CallController(
             now = LiveState(place = now.place, places = now.places)
         }
         // Three minutes in a phone call are three minutes in which nobody spoke.
-        val isQuiet = wasHeldTooLong && how is CallOver.Ended && how.reason == CallEndReason.STOPPED
-        onOver?.invoke(if (isQuiet) outcome.copy(how = CallOver.Ended(CallEndReason.QUIET)) else outcome)
+        onOver?.invoke(if (wasHeldTooLong) outcome.copy(how = quiet(how)) else outcome)
         if (isAlone && sound?.isLost == true && sound?.isTriedAgain == false) onTaken?.invoke(true)
         look()
+    }
+
+    private fun quiet(how: CallOver): CallOver = when {
+        how is CallOver.Ended && how.reason == CallEndReason.STOPPED -> CallOver.Ended(CallEndReason.QUIET)
+        how is CallOver.Closing -> how.copy(why = CallEndReason.QUIET)
+        how is CallOver.Done -> how.copy(why = CallEndReason.QUIET)
+        else -> how
     }
 
     override fun mute(on: Boolean) {
