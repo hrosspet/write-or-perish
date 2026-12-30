@@ -215,13 +215,20 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
     override var onFatal: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
-    override var onGap: ((Double, Boolean) -> Unit)? = null
+    override var onGap: ((String) -> Unit)? = null
+    override var missing = 0.0
+    override var missingKnown = 0.0
+    override fun sayMissing() {
+        if (storeOnly || missing <= missingKnown) return
+        onGap?.invoke("${missing - missingKnown} s are missing")
+        missingKnown = missing
+    }
     override var onEncoderStopped: (() -> Unit)? = null
 
     /** No encoder goes on, and none can be had. */
     var hasNoEncoder = false
-    override fun retryEncoder() {
-        if (hasNoEncoder) onEncoderStopped?.invoke()
+    override fun goOnAlone() {
+        if (hasNoEncoder) onEncoderStopped?.invoke() else sayMissing()
     }
     var outcome = UploadOutcome(produced = 2, stored = 2, failed = emptyList())
     var startError: Exception? = null

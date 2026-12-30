@@ -577,7 +577,7 @@ class VoiceTurnController(
         recorder.onLimit = { reachedLimit(it) }
         recorder.onSourceFailed = { microphoneFailed() }
         recorder.onEncoderStopped = { encoderStopped() }
-        recorder.onGap = { seconds, goesOn -> missesSound(seconds, goesOn) }
+        recorder.onGap = { missesSound(it) }
     }
 
     private fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
@@ -792,16 +792,19 @@ class VoiceTurnController(
 
     /** The recording [sessionId] as the conversation sees it. */
     private inner class Along(private val gen: Int, override val sessionId: String) : CallAlong {
-        /** How long the recording was at each cut. */
-        private val cuts = HashMap<Int, Double>()
+        /** How long the recording was at each cut, and how much was missing. */
+        private val cuts = HashMap<Int, Pair<Double, Double>>()
 
         override fun next(): Int {
             if (gen != generation) return 0
-            return recorder.cut().also { cuts[it] = recorder.elapsed }
+            return recorder.cut().also { cuts[it] = recorder.elapsed to recorder.missing }
         }
 
         override fun answered(before: Int) {
-            if (gen == generation) answeredSeconds = max(answeredSeconds, cuts[before] ?: 0.0)
+            val (seconds, missing) = cuts[before] ?: return
+            if (gen != generation) return
+            answeredSeconds = max(answeredSeconds, seconds)
+            recorder.missingKnown = max(recorder.missingKnown, missing)
         }
 
         /** Whether the server has all of it. */
@@ -879,8 +882,7 @@ class VoiceTurnController(
                 cueOn()
                 finalizeRecording(generation)
             } else {
-                // From here on the recording has to hold what is said.
-                recorder.retryEncoder()
+                recorder.goOnAlone()
                 audio.refreshNowPlaying()
             }
             return
@@ -1239,6 +1241,7 @@ class VoiceTurnController(
                 return@launch
             }
             if (outcome.produced == 0 && outcome.prior == 0) {
+                recorder.sayMissing()
                 backend.discard(sid)
                 recorder.forget(sid)
                 if (gen != generation) return@launch
@@ -1277,6 +1280,8 @@ class VoiceTurnController(
                 }
             }
             if (gen != generation) return@launch
+            // After a live conversation too: the server took the recording, so the entry gets its words from it.
+            if (error == null) recorder.sayMissing()
             timing.mark("finalize_acked")
             state = State.TRANSCRIBING
             audio.refreshNowPlaying()
@@ -1306,8 +1311,8 @@ class VoiceTurnController(
      * The encoder failed, and a part of what was said was not recorded (#1089). The message
      * stays until dismissed: Voice is used hands-free.
      */
-    private fun missesSound(seconds: Double, goesOn: Boolean) {
-        notices.lastingToast(VoiceRecorder.gapMessage(seconds, goesOn))
+    private fun missesSound(message: String) {
+        notices.lastingToast(message)
         audio.playErrorSound()
     }
 

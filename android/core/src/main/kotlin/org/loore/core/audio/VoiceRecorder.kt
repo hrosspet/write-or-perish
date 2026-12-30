@@ -146,6 +146,9 @@ class VoiceRecorder(
     /** Seconds per segment (tests shorten it). */
     private val segmentSeconds: Double = 15.0,
 ) : org.loore.core.voice.VoiceRecording {
+    /** Sound is missing: and a new encoder records now; up to the end; somewhere before the end. */
+    enum class Gap { GOES_ON, AT_THE_END, OVER }
+
     companion object {
         /**
          * INTRODUCED HEURISTIC on the iPhone (#753 review), kept: the least audio
@@ -167,15 +170,19 @@ class VoiceRecorder(
         const val ENCODER_STOPPED_MESSAGE = "Recording paused — the phone stopped recording. " +
             "Everything up to that moment is saved. Press Resume to continue."
 
-        /** The web's sentence (`useStreamingTranscription`), and the same for the end. */
-        fun gapMessage(seconds: Double, goesOn: Boolean): String {
+        /** The web's sentence (`useStreamingTranscription`), and the same for what is found at the end. */
+        fun gapMessage(seconds: Double, gap: Gap): String {
             val whole = maxOf(1L, seconds.roundToLong())
             val long = when {
                 whole == 1L -> "1 second"
                 whole < 90 -> "$whole seconds"
                 else -> "${(seconds / 60).roundToLong()} minutes"
             }
-            val what = if (goesOn) "for about $long and goes on now" else "about $long before the end"
+            val what = when (gap) {
+                Gap.GOES_ON -> "for about $long and goes on now"
+                Gap.AT_THE_END -> "about $long before the end"
+                Gap.OVER -> "for about $long"
+            }
             return "The recording stopped $what. What you said in that time was not recorded."
         }
 
@@ -190,7 +197,7 @@ class VoiceRecorder(
     override var onFatal: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
-    override var onGap: ((Double, Boolean) -> Unit)? = null
+    override var onGap: ((String) -> Unit)? = null
     override var onEncoderStopped: (() -> Unit)? = null
 
     /** Sees every chunk in order (dictation keeps a local copy for "Save audio"). */
@@ -217,6 +224,12 @@ class VoiceRecorder(
 
     /** When encoders of this recording failed, in recorded seconds. */
     private var failures = emptyList<Double>()
+
+    /** What is missing of the writers before this one, and of the last one after Stop. */
+    private var missingBeforeWriter = 0.0
+    private var missingAtTheEnd = 0.0
+    override val missing: Double get() = missingBeforeWriter + (writer?.takeIf { it.hasFailed }?.secondsMissing ?: 0.0)
+    override var missingKnown = 0.0
 
     /** Of the recording that runs now; none after Stop. */
     @Volatile
@@ -266,6 +279,9 @@ class VoiceRecorder(
         stoppingId = null
         afterLast = 0
         failures = emptyList()
+        missingBeforeWriter = 0.0
+        missingAtTheEnd = 0.0
+        missingKnown = 0.0
         this.sessionId = sessionId
         val token = UUID.randomUUID().toString()
         ownerToken = token
@@ -356,7 +372,8 @@ class VoiceRecorder(
         onEncoderStopped?.invoke()
     }
 
-    override fun retryEncoder() {
+    /** A recording that goes on without an encoder tries to get one. */
+    private fun retryEncoder() {
         if (writer?.hasFailed != true || !gateOpen) return
         try {
             renewWriter()
@@ -376,14 +393,29 @@ class VoiceRecorder(
         secondsBeforeWriter += old?.secondsWritten ?: 0.0
         writer = new
         val missing = old?.secondsMissing ?: 0.0
+        missingBeforeWriter += missing
         notes.note("a new encoder; ${"%.1f".format(missing)} s are missing")
-        if (missing >= SHORTEST_GAP) onGap?.invoke(missing, true)
+        sayMissing()
     }
 
-    /** What [ended], the recording's last writer, didn't get out: noted. Null: nothing worth saying. */
-    private fun missingAtTheEnd(ended: SegmentWriter?): Double? {
-        val missing = ended?.secondsMissing?.takeIf { it >= SHORTEST_GAP } ?: return null
-        notes.note("the last ${"%.1f".format(missing)} s are missing")
+    override fun goOnAlone() {
+        retryEncoder()
+        if (writer?.hasFailed == false) sayMissing()
+    }
+
+    /** Beside a live conversation nothing is said: it has the words. */
+    override fun sayMissing() {
+        val unsaid = missing - missingKnown
+        if (storeOnly || unsaid < SHORTEST_GAP) return
+        missingKnown = missing
+        val gap = if (isRecording) Gap.GOES_ON else if (unsaid - missingAtTheEnd < SHORTEST_GAP) Gap.AT_THE_END else Gap.OVER
+        onGap?.invoke(gapMessage(unsaid, gap))
+    }
+
+    /** What the recording's last writer didn't get out, noted. */
+    private fun missingAtTheEnd(ended: SegmentWriter?): Double {
+        val missing = ended?.secondsMissing ?: 0.0
+        if (missing >= SHORTEST_GAP) notes.note("the last ${"%.1f".format(missing)} s are missing")
         return missing
     }
 
@@ -450,12 +482,14 @@ class VoiceRecorder(
             return UploadOutcome(0, 0, emptyList(), CLAIM_FAILED_MESSAGE, prior = heldFirstIndex)
         }
         drainInbox()
-        missingAtTheEnd(writer)?.let { onGap?.invoke(it, false) }
+        missingAtTheEnd = missingAtTheEnd(writer)
+        missingBeforeWriter += missingAtTheEnd
         writer?.let {
             secondsBeforeWriter += it.secondsWritten
             afterLast = it.nextChunkIndex + indexShift
         }
         writer = null
+        sayMissing()
         val sid = sessionId ?: return UploadOutcome(0, 0, emptyList())
         val token = ownerToken
         inbox = ChunkInbox()

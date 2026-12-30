@@ -1585,10 +1585,10 @@ class VoiceTurnTest : VoiceTurnTestBase() {
     fun soundThatIsMissingIsSaidAndTheRecordingGoesOn() = test {
         turn.start()
         wait("recording") { turn.state == State.RECORDING }
-        recorder.onGap?.invoke(3.2, true)
+        recorder.onGap?.invoke("3 s are missing")
         assertEquals(State.RECORDING, turn.state)
         assertFalse(turn.isPaused)
-        assertEquals(listOf(VoiceRecorder.gapMessage(3.2, goesOn = true)), notices.lasting)
+        assertEquals(listOf("3 s are missing"), notices.lasting)
         assertEquals(1, errorSounds)
     }
 

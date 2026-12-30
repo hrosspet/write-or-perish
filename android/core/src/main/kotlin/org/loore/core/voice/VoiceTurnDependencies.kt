@@ -132,21 +132,31 @@ interface VoiceRecording {
      */
     var onSourceFailed: (() -> Unit)?
 
+    /** The encoder failed, and a part of what was said was not recorded (#1089): the words for the person. */
+    var onGap: ((String) -> Unit)?
+
+    /** So many seconds were not recorded since the start. */
+    val missing: Double
+
+    /** Of [missing], what needs no word: it was said, or a live conversation has answered it. */
+    var missingKnown: Double
+
     /**
-     * The encoder failed, and so many seconds of what was said were not recorded
-     * (#1089). `goesOn`: a new one records now; false: it was the recording's end.
+     * Says what is missing and not known ([onGap]), if it is worth a word; nothing while
+     * [storeOnly]. The recorder does it itself after a new encoder and at [stop]; it is
+     * for a recording that has to stand for its live conversation only after its end.
      */
-    var onGap: ((seconds: Double, goesOn: Boolean) -> Unit)?
+    fun sayMissing()
 
     /**
      * The encoder failed and no new one goes on: nothing is recorded any more. The
      * recording is to be held ([interrupt]), as after an interruption, or goes on
-     * without, until [retryEncoder].
+     * without: the next one is tried at each [cut], and at [goOnAlone].
      */
     var onEncoderStopped: (() -> Unit)?
 
-    /** A recording that goes on without an encoder tries to get one; also at each [cut]. */
-    fun retryEncoder()
+    /** The live conversation has given way: from now on the recording has to hold what is said. */
+    fun goOnAlone()
 
     /** Starts capture; chunks go to [uploadUrl] numbered from [firstChunkIndex]. Throws when the microphone cannot start. */
     fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double)

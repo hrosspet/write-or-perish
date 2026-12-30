@@ -372,10 +372,12 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         backend.finalizeError = apiError(404, """{"error":"Session not found"}""")
         backend.statusError = apiError(404, """{"error":"Session not found","llm_node_id":101,"user_node_id":100}""")
         record()
+        recorder.missing = 5.0 // its entry has the words
         turn.stop()
         live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 50)
         wait("attached") { backend.streams[101] != null }
         assertEquals(0, errorSounds)
+        assertTrue(notices.lasting.isEmpty())
         assertTrue("forget" in recorder.calls)
     }
 
@@ -502,6 +504,45 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         turn.resumeRecording()
         assertFalse(turn.isInterrupted)
         assertEquals("resume", recorder.calls.last())
+    }
+
+    /** What Loore has answered is in the thread. The rest is said when the recording goes on alone. */
+    @Test
+    fun whatTheRecordingLacksIsSaidWhenItGoesOnAlone() = test {
+        record()
+        recorder.missing = 5.0
+        val turn1 = live.along!!.next()
+        recorder.missing = 8.0
+        live.along!!.answered(turn1)
+        assertTrue(notices.lasting.isEmpty())
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        assertEquals(listOf("3.0 s are missing"), notices.lasting)
+        assertEquals(1, errorSounds)
+    }
+
+    @Test
+    fun whatTheRecordingLacksIsSaidAfterStopFellBackToIt() = test {
+        aReplyComes()
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        record()
+        recorder.missing = 5.0
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        wait("finalized") { isFinalized() }
+        wait("said") { notices.lasting == listOf("5.0 s are missing") }
+    }
+
+    @Test
+    fun whatTheRecordingLacksIsNotSaidWhenStopWasAnswered() = test {
+        aReplyComes()
+        record()
+        recorder.missing = 5.0
+        turn.stop()
+        live.over(CallOver.Answered(replyId = 101, entryId = 100), node = 100)
+        wait("attached") { backend.streams[101] != null }
+        wait("forgotten") { "forget" in recorder.calls }
+        assertTrue(notices.lasting.isEmpty())
+        assertEquals(0, errorSounds)
     }
 
     @Test

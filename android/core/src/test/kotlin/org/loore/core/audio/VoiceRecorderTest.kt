@@ -200,9 +200,11 @@ class VoiceRecorderTest {
         assertEquals("the new writer's first chunk opens a subsession", listOf(true, false, true), sent.map { it.second })
     }
 
-    /** What the recorder says about its encoders (#1089): the seconds missing, and whether it goes on. */
-    private fun gaps(recorder: VoiceRecorder): List<Pair<Double, Boolean>> =
-        mutableListOf<Pair<Double, Boolean>>().also { all -> recorder.onGap = { seconds, goesOn -> all += seconds to goesOn } }
+    /** What the recorder says about its encoders (#1089). */
+    private fun gaps(recorder: VoiceRecorder): List<String> =
+        mutableListOf<String>().also { all -> recorder.onGap = { all += it } }
+
+    private fun said(what: String) = listOf("The recording stopped $what. What you said in that time was not recorded.")
 
     @Test
     fun aFailedEncoderIsReplacedAtOnceAndTheGapIsSaid() = test {
@@ -214,9 +216,8 @@ class VoiceRecorderTest {
         sources.last().feed(2.0) // before the main thread gets to it
         delay(30)
         assertEquals("a new one without a Resume", 2, encoders.size)
-        assertEquals(1, gaps.size)
-        assertEquals("only what was not encoded", 2.0, gaps[0].first, 0.05)
-        assertTrue(gaps[0].second)
+        assertEquals("only what was not encoded", said("for about 2 seconds and goes on now"), gaps)
+        assertEquals(2.0, recorder.missing, 0.05)
         sources.last().feed(0.5)
         assertEquals("the clock goes on", 2.0, recorder.elapsed, 0.05)
         val outcome = recorder.stop()
@@ -238,7 +239,7 @@ class VoiceRecorderTest {
         delay(30)
         sources.last().feed(0.6)
         assertEquals(2, recorder.stop().stored)
-        assertEquals(emptyList<Pair<Double, Boolean>>(), gaps)
+        assertEquals(emptyList<String>(), gaps)
         assertTrue("$noted", noted.any { it.startsWith("a new encoder; 0") })
     }
 
@@ -253,8 +254,7 @@ class VoiceRecorderTest {
         assertEquals("what came before is kept", 1, recorder.stop().stored)
         delay(30)
         assertEquals("no new one after the end", 1, encoders.size)
-        assertEquals(listOf(false), gaps.map { it.second })
-        assertEquals(2.0, gaps[0].first, 0.05)
+        assertEquals(said("about 2 seconds before the end"), gaps)
         assertTrue("$noted", noted.any { "CodecException: test" in it })
     }
 
@@ -267,7 +267,7 @@ class VoiceRecorderTest {
         encoders.last().failsAtDrain = true
         assertEquals(1, recorder.stop().stored)
         delay(30)
-        assertEquals("a few hundredths of a second", emptyList<Pair<Double, Boolean>>(), gaps)
+        assertEquals("a few hundredths of a second", emptyList<String>(), gaps)
         assertTrue("$noted", noted.any { "CodecException: test" in it })
     }
 
@@ -288,14 +288,13 @@ class VoiceRecorderTest {
         delay(30)
         assertEquals(1, held)
         assertTrue("the microphone waits", sources.last().paused)
-        assertEquals("nothing goes on yet", emptyList<Pair<Double, Boolean>>(), gaps)
+        assertEquals("nothing goes on yet", emptyList<String>(), gaps)
         assertEquals("what was encoded is on its way", listOf(0 to true), sent)
         sources.last().feed(3.0) // held: not part of the gap
         assertTrue("still none", runCatching { recorder.resume() }.isFailure)
         noEncoder = null
         recorder.resume()
-        assertEquals(1.0, gaps.single().first, 0.05)
-        assertTrue(gaps.single().second)
+        assertEquals(said("for about 1 second and goes on now"), gaps)
         sources.last().feed(0.5)
         assertEquals(2, recorder.stop().stored)
         assertEquals(listOf(0 to true, 1 to true), sent)
@@ -324,11 +323,63 @@ class VoiceRecorderTest {
         noEncoder = null
         assertEquals("nothing came in between", 1, recorder.cut())
         assertEquals(2, encoders.size)
-        assertEquals("all of it", 3.0, gaps.single().first, 0.05)
+        assertEquals("all of it", said("for about 3 seconds and goes on now"), gaps)
         sources.last().feed(0.5)
         assertEquals(2, recorder.stop().stored)
         assertEquals(listOf(0 to true, 1 to true), sent)
         assertEquals("one that works is left alone", 2, encoders.size)
+    }
+
+    /** A live conversation has the words; only what it has not answered is missing when the recording goes on alone. */
+    @Test
+    fun besideALiveConversationTheGapIsSaidOnlyWhenItGivesWay() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        recorder.storeOnly = true
+        recorder.start("e8", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        encoders.last().failed = true
+        sources.last().feed(5.0)
+        delay(30)
+        assertEquals(2, encoders.size)
+        assertEquals(emptyList<String>(), gaps)
+        recorder.missingKnown = recorder.missing // Loore has answered it
+        sources.last().feed(0.6)
+        encoders.last().failed = true
+        sources.last().feed(3.0)
+        delay(30)
+        sources.last().feed(0.6)
+        recorder.storeOnly = false
+        recorder.goOnAlone()
+        assertEquals(said("for about 3 seconds and goes on now"), gaps)
+        recorder.goOnAlone()
+        recorder.stop()
+        assertEquals("said once", 1, gaps.size)
+    }
+
+    /** Stop of a live conversation: whether the recording has to stand for it is known only afterwards. */
+    @Test
+    fun whatIsMissingCanBeSaidAfterStop() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        recorder.storeOnly = true
+        recorder.start("e9", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        encoders.last().failed = true
+        sources.last().feed(3.0)
+        delay(30)
+        sources.last().feed(0.6)
+        recorder.stop()
+        assertEquals("answered, perhaps", emptyList<String>(), gaps)
+        recorder.storeOnly = false
+        recorder.sayMissing()
+        assertEquals("it was not the end", said("for about 3 seconds"), gaps)
+        recorder.sayMissing()
+        assertEquals("said once", 1, gaps.size)
+        recorder.start("e10", "http://x/c", 0, 0.0)
+        recorder.sayMissing()
+        assertEquals("nothing of the recording before", 1, gaps.size)
+        recorder.stop()
     }
 
     @Test
@@ -358,11 +409,11 @@ class VoiceRecorderTest {
     @Test
     fun theSentencesSayHowMuchIsMissing() {
         assertEquals("The recording stopped for about 1 second and goes on now. What you said in that time was not recorded.",
-            VoiceRecorder.gapMessage(0.7, goesOn = true))
+            VoiceRecorder.gapMessage(0.7, VoiceRecorder.Gap.GOES_ON))
         assertEquals("The recording stopped about 12 seconds before the end. What you said in that time was not recorded.",
-            VoiceRecorder.gapMessage(12.4, goesOn = false))
+            VoiceRecorder.gapMessage(12.4, VoiceRecorder.Gap.AT_THE_END))
         assertEquals("The recording stopped for about 2 minutes and goes on now. What you said in that time was not recorded.",
-            VoiceRecorder.gapMessage(125.0, goesOn = true))
+            VoiceRecorder.gapMessage(125.0, VoiceRecorder.Gap.GOES_ON))
     }
 
     @Test
