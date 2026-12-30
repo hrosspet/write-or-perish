@@ -37,6 +37,13 @@ interface CallVoicePlaying {
 }
 
 /**
+ * A cut of the recording that runs along: the number of the piece that begins there, how
+ * long the recording was, and how much of it was not recorded (#1089). Without an encoder
+ * several cuts have the same number.
+ */
+data class CallCut(val next: Int, val elapsed: Double = 0.0, val missing: Double = 0.0)
+
+/**
  * The recording that runs along (docs/LIVE-CALL.md), as the call sees it: the Voice
  * turn's own, whose microphone the call listens to. Whatever happens to the call, it
  * has what was said since the last answer.
@@ -44,11 +51,11 @@ interface CallVoicePlaying {
 interface CallAlong {
     val sessionId: String
 
-    /** A new piece of it begins here: its number. What was said before is in those before it. */
-    fun next(): Int
+    /** A new piece of it begins here. What was said before is in those before it. */
+    fun next(): CallCut
 
-    /** What was said before its piece [before] is answered, and has its own recording. */
-    fun answered(before: Int)
+    /** What was said before [cut] is answered, and has its own recording. */
+    fun answered(cut: CallCut)
 
     /** Nothing more is recorded. [saved]: the server has all of it, or what is missing is given up. */
     fun stop(saved: () -> Unit)
@@ -151,10 +158,10 @@ class CallSession(
     private val saved = HashMap<Int, CallLater<Boolean>>()
 
     /**
-     * The number of the piece of the running recording that began in the pause after
-     * which the last turn was sent: all that is said later may not be in its entry.
+     * The running recording's cut in the pause after which the last turn was sent:
+     * all that is said later may not be in its entry.
      */
-    private var sinceTurn = 0
+    private var sinceTurn = CallCut(0)
 
     /** The newest answered part that the running recording still holds. */
     private var held: AnsweredPart? = null
@@ -384,8 +391,8 @@ class CallSession(
 
     // The recording that runs along
 
-    /** What it holds from before its piece [before] was said in [entryId], which is answered. */
-    private class AnsweredPart(val before: Int, val entryId: Int?, val parentId: Int?) {
+    /** What it holds from before [cut] was said in [entryId], which is answered. */
+    private class AnsweredPart(val cut: CallCut, val entryId: Int?, val parentId: Int?) {
         var asking: CallLater<Boolean>? = null
     }
 
@@ -416,8 +423,8 @@ class CallSession(
         val callId = callId ?: return CallLater(false)
         val asking = CallLater<Boolean>()
         part.asking = asking
-        along.answered(part.before)
-        server.letGo(callId, along.sessionId, part.before, part.entryId, part.parentId) { isGone ->
+        along.answered(part.cut)
+        server.letGo(callId, along.sessionId, part.cut.next, part.entryId, part.parentId) { isGone ->
             part.asking = null
             asking.set(isGone)
         }

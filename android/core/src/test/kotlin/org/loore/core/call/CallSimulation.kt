@@ -697,9 +697,9 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             upload(index, words, 0)
         }
 
-        override fun next(): Int {
+        override fun next(): CallCut {
             cut()
-            return next
+            return CallCut(next)
         }
 
         override fun stop(saved: () -> Unit) {
@@ -708,7 +708,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             if (onTheWay == 0) saved() else waiting += saved
         }
 
-        override fun answered(before: Int) = Unit
+        override fun answered(cut: CallCut) = Unit
         override fun left() = note("LEFT")
         override fun discard() {
             note("DISCARDED")

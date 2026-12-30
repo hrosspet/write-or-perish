@@ -447,7 +447,7 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         val first = along.next()
         recorder.elapsed = 60.0
         wait("the clock runs") { turn.elapsed == 60.0 }
-        along.answered(before = first)
+        along.answered(first)
         wait("only what has no answer") { turn.elapsed == 20.0 }
     }
 
@@ -518,6 +518,34 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
         assertEquals(listOf("3.0 s are missing"), notices.lasting)
         assertEquals(1, errorSounds)
+    }
+
+    /** Without an encoder both turns' cuts have the same number, and only the first one is answered. */
+    @Test
+    fun aTurnWithoutAnAnswerIsMissingAlsoWhenNothingWasRecorded() = test {
+        record()
+        recorder.hasNoEncoder = true
+        recorder.missing = 12.0
+        val turn1 = live.along!!.next()
+        recorder.missing = 22.0
+        assertEquals(turn1.next, live.along!!.next().next)
+        live.along!!.answered(turn1)
+        recorder.hasNoEncoder = false
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        assertEquals(listOf("10.0 s are missing"), notices.lasting)
+    }
+
+    /** The recording waits on the phone: what it lacks is said, too. */
+    @Test
+    fun whatTheRecordingLacksIsSaidWhenItIsNotSent() = test {
+        recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1))
+        record()
+        recorder.missing = 5.0
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 50)
+        wait("failed") { turn.hasError }
+        assertEquals(listOf("5.0 s are missing"), notices.lasting)
+        assertEquals(listOf(VoiceTurnController.MISSING_CHUNKS_MESSAGE), notices.toasts)
     }
 
     @Test

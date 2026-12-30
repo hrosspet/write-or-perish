@@ -265,7 +265,7 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
     var cuts = 0
         private set
     override fun cut(): Int {
-        cuts += 1
+        if (!hasNoEncoder) cuts += 1
         return cuts
     }
 

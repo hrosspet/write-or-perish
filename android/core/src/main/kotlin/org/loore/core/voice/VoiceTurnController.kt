@@ -27,6 +27,7 @@ import org.loore.core.audio.UploadOutcome
 import org.loore.core.audio.VoiceRecorder
 import org.loore.core.call.CallAlone
 import org.loore.core.call.CallAlong
+import org.loore.core.call.CallCut
 import org.loore.core.call.CallEndReason
 import org.loore.core.call.CallOutcome
 import org.loore.core.call.CallOver
@@ -792,19 +793,16 @@ class VoiceTurnController(
 
     /** The recording [sessionId] as the conversation sees it. */
     private inner class Along(private val gen: Int, override val sessionId: String) : CallAlong {
-        /** How long the recording was at each cut, and how much was missing. */
-        private val cuts = HashMap<Int, Pair<Double, Double>>()
-
-        override fun next(): Int {
-            if (gen != generation) return 0
-            return recorder.cut().also { cuts[it] = recorder.elapsed to recorder.missing }
+        override fun next(): CallCut {
+            if (gen != generation) return CallCut(0)
+            val next = recorder.cut()
+            return CallCut(next, recorder.elapsed, recorder.missing)
         }
 
-        override fun answered(before: Int) {
-            val (seconds, missing) = cuts[before] ?: return
+        override fun answered(cut: CallCut) {
             if (gen != generation) return
-            answeredSeconds = max(answeredSeconds, seconds)
-            recorder.missingKnown = max(recorder.missingKnown, missing)
+            answeredSeconds = max(answeredSeconds, cut.elapsed)
+            recorder.missingKnown = max(recorder.missingKnown, cut.missing)
         }
 
         /** Whether the server has all of it. */
@@ -1255,6 +1253,7 @@ class VoiceTurnController(
             if (outcome.failed.isNotEmpty() && fatal == null && !isAnswered) {
                 // Finalizing now would leave those chunks out of the transcript
                 // (B1). They stay queued on the phone; the draft stays on the server.
+                recorder.sayMissing()
                 endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
                 return@launch
             }
@@ -1275,6 +1274,7 @@ class VoiceTurnController(
                 }
                 else -> {
                     if (gen != generation) return@launch
+                    recorder.sayMissing()
                     endTurnWithError(NOT_SENT_MESSAGE, sound = true)
                     return@launch
                 }

@@ -94,13 +94,13 @@ class CallControllerTest {
         override val sessionId = "s1"
         val told = ArrayList<String>()
         private var pieces = 0
-        override fun next(): Int {
+        override fun next(): CallCut {
             pieces += 1
-            return pieces
+            return CallCut(pieces)
         }
 
-        override fun answered(before: Int) {
-            told += "answered before $before"
+        override fun answered(cut: CallCut) {
+            told += "answered before ${cut.next}"
         }
 
         override fun stop(saved: () -> Unit) {
