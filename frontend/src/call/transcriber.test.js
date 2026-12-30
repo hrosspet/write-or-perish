@@ -398,7 +398,11 @@ describe('a slow line, or a dead one', () => {
 
   test('without one a second connection is asked: it takes over when the first one is dead', async () => {
     const first = await sentOff();
-    await passes(DOUBT_MS);
+    // The person speaks on, and the system takes over what the page sends.
+    for (let i = 0; i < DOUBT_MS / 250; i += 1) {
+      first.bufferedAmount = i % 2 ? 0 : 5000;
+      await passes(250); // eslint-disable-line no-await-in-loop
+    }
     expect(FakeSocket.all).toHaveLength(1);
     await passes(250);
     expect(FakeSocket.all).toHaveLength(2);

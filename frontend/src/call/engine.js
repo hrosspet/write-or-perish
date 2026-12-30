@@ -276,7 +276,6 @@ export function createEngine({
   let noEcho = false; // Loore's voice doesn't come back through the microphone
   let offlineSince = null;
   let starting = false; // the server has not answered the start yet
-  let startedAt = 0; // since when the sound kept until then is being sent
   let behind = 0; // how far the sound is behind on its way, in ms
   let lineSince = null; // since when an answer waits for the line
   let waited = 0; // how long the person has waited for the line, in ms
@@ -400,7 +399,8 @@ export function createEngine({
   // Sound that holds no words: a fan that was switched on, a street. A voice
   // that begins while it goes on counts from there.
   const isNoise = () => voice && offlineSince === null && now - Math.max(
-    voiceSince, lastWordAt, sure ? sureSince : 0, startedAt, keptWordAt(current), behindAt,
+    voiceSince, lastWordAt, sure ? sureSince : 0, lastOffline ? lastOffline.until : 0,
+    keptWordAt(current), behindAt,
   ) > RULES.NOISE_MS;
 
   // Since when the person has said nothing.
@@ -901,9 +901,14 @@ export function createEngine({
     }
   };
 
+  // Said, sent off and late, and only the service can say what it was.
+  const isComing = (s) => s.resent && s.committedAt !== null && !s.final && !s.aside && !s.echo
+    && !s.unheard && isLongEnough(s);
+
   // Loore's voice begins unless the person may be going on.
   const mayBegin = () => {
     if (voice && !isNoise()) return false;
+    if (loose().some(isComing)) return false;
     if (loose().some((s) => !entry.saved.includes(s.number)
         && isWaiting(s, RULES.NO_WORD_MS))) return false;
     const last = entry.segments[entry.segments.length - 1];
@@ -965,6 +970,15 @@ export function createEngine({
       return;
     }
 
+    // Words that came late and not in time: before Loore answers what it does
+    // not know in full, the recording has to say it.
+    if (reply && !reply.begun) {
+      const tooLate = loose().filter((s) => isComing(s) && !isWaiting(s));
+      if (tooLate.length) {
+        tooLate.forEach(join);
+        dropReply();
+      }
+    }
     if (reply && !reply.begun && reply.loaded && mayBegin()) {
       reply.begun = true;
       reply.begunAt = now;
@@ -1124,10 +1138,7 @@ export function createEngine({
       loose().filter((s) => !s.final && s.committedAt !== null)
         .forEach((s) => { Object.assign(s, { committedAt: now, resent: true }); });
       const open = segments.get(current);
-      if (open && open.kept) {
-        open.resent = true;
-        startedAt = now;
-      }
+      if (open && open.kept) open.resent = true;
     },
     microphone({ ok, blocked: refused = null }) {
       microphone = !!ok;

@@ -23,6 +23,9 @@ export const NO_ANSWER_MS = 6000;
 // it waits for as long as NO_ANSWER_MS.
 export const DOUBT_MS = 2500;
 const GOOD_LAG_MS = 500;
+// Bytes that wait in the page: fewer (a quarter of a second of sound) are there
+// for a moment at every sending, and are taken over also for a dead connection.
+const FEW_BYTES = 250 * BYTES_A_MS;
 // So long after a segment has arrived late, what is said after it is taken to be
 // late, too: a stall may be over.
 const LAG_HOLDS_MS = 5000;
@@ -349,11 +352,12 @@ export function createTranscriber({
     tick() {
       if (closed) return;
       const left = isOpen() ? socket.bufferedAmount || 0 : 0;
-      if (left < unsent) aliveAt = now();
+      if (unsent > FEW_BYTES && left < unsent) aliveAt = now();
       unsent = left;
       const isLate = (s) => s.committedAt !== null && now() - s.committedAt > NO_ANSWER_MS;
       // One that has not arrived is not late; the connection may be dead.
-      const patience = lag > GOOD_LAG_MS || unsent ? NO_ANSWER_MS : DOUBT_MS;
+      const isSlow = lag > GOOD_LAG_MS || unsent > FEW_BYTES;
+      const patience = isSlow ? NO_ANSWER_MS : DOUBT_MS;
       if (isOpen() && !opening && isLost(patience).length) connect({ isDoubted: true });
       const late = segments.filter((s) => isLate(s) && s.arrived);
       if (isOpen() && late.length) {

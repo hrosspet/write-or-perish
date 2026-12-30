@@ -2448,6 +2448,43 @@ describe('the sound is behind', () => {
     expect(c.last('over')).toMatchObject({ why: 'slow' });
   });
 
+  test('Loore does not answer half of it: what never came in time the recording says first', () => {
+    const c = call();
+    c.say('Good evening.');
+    c.wait(400);
+    c.answer(11, 12);
+    // They went on. The reply is there, those words are not.
+    c.send('sound', { since: 80 });
+    c.wait(2000);
+    c.send('silence', { since: 0 });
+    slowly(c, 400);
+    c.send('text', { replyId: 12, text: REPLY });
+    c.send('part', {
+      replyId: 12, index: 0, url: '/p0', seconds: 3, text: REPLY,
+    });
+    slowly(c, RULES.OFFLINE_MS + RULES.LAST_WORDS_MS - 500);
+    expect([c.count('begin'), c.count('stop')]).toEqual([0, 0]);
+    slowly(c, 600);
+    expect(c.last('stop')).toMatchObject({ replyId: 12, heard: 0 });
+    expect(c.turns()[1]).toMatchObject({ missing: true, segments: [1, 2], replaces: 11 });
+    expect(c.count('begin')).toBe(0);
+  });
+
+  test('back after a break, somebody who speaks is no noise only because the words are not there yet', () => {
+    const c = call();
+    c.say('Good evening');
+    c.send('offline');
+    c.wait(50);
+    c.send('sound', { since: 80 });
+    c.wait(5000);
+    c.send('online');
+    c.wait(2000);
+    expect(c.turns()).toHaveLength(0);
+    c.words(2, 'I am late');
+    c.wait(2000);
+    expect(c.turns()).toHaveLength(0);
+  });
+
   test('Stop waits for nothing longer than ever', () => {
     const c = call();
     c.send('sound', { since: 80 });
