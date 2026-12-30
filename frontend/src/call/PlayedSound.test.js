@@ -18,7 +18,6 @@ import PlayedSound, { RESTS_FIRST_MS, RESTS_LATER_MS, RESTS_MS } from './PlayedS
 const POINTS = { high: new Float32Array(500).fill(0.5), low: new Float32Array(500).fill(-0.5) };
 let player;
 let rerender;
-let isLive;
 // The sound goes on by itself while it sounds; not while it *waits* for its file.
 const whatPlays = () => {
   const { waits, ...now } = player.plays;
@@ -28,7 +27,7 @@ const whatPlays = () => {
 const lookedAt = () => mockLook.mock.calls.map(([url]) => url);
 const page = () => {
   const audio = { ...player.said, whatPlays };
-  return <PlayedSound audio={audio} isLive={isLive}><b>as today</b></PlayedSound>;
+  return <PlayedSound audio={audio}><b>as today</b></PlayedSound>;
 };
 const flush = () => act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); }); // eslint-disable-line no-await-in-loop
 const pass = async (ms) => { act(() => { jest.advanceTimersByTime(ms); }); await flush(); };
@@ -47,7 +46,6 @@ const shown = () => (screen.queryByTestId('line') ? 'line' : null)
 beforeEach(() => {
   jest.useFakeTimers('modern');
   rerender = null;
-  isLive = true;
   mockLook.mockReset();
   mockLook.mockResolvedValue(POINTS);
   player = {
@@ -73,14 +71,6 @@ test('it rests until somebody presses Play, and then shows the sound, in Loore\'
   expect(shown()).toBe('line');
   expect(screen.getByTestId('line')).toHaveTextContent('speaking');
   expect(mockWave.at(mockWave.look()).who).toBe('loore');
-});
-
-test('without live conversations on the account: as today, and no file is looked at', async () => {
-  isLive = false;
-  await plays();
-  await pass(2000);
-  expect(shown()).toBe('today');
-  expect(mockLook).not.toHaveBeenCalled();
 });
 
 test('paused it stays; after the last word it comes to rest, then the page is as today', async () => {
@@ -236,7 +226,7 @@ test('a file that can not be looked at: that piece as today, the next with its l
 });
 
 test('a player that doesn\'t say what plays: as today', async () => {
-  render(<PlayedSound audio={{ isPlaying: true }} isLive><b>as today</b></PlayedSound>);
+  render(<PlayedSound audio={{ isPlaying: true }}><b>as today</b></PlayedSound>);
   await flush();
   expect(shown()).toBe('today');
 });

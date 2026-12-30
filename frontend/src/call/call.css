@@ -136,17 +136,19 @@
 }
 /* The drawn pulse brings a margin for the Voice page. */
 .call-sound > div { flex: none; margin-bottom: 0 !important; }
-/* While a reply plays: in the place of the page's pulse and as high.
-   The margin is the pulse's own and the place of the bars under it (32 and
-   24 px), so that nothing below moves when one takes the place of the other. */
-.call-played {
-  display: flex;
-  flex: none;
-  justify-content: center;
-  width: 100%;
-  max-width: 440px;
+/* The page's pulse and bars in the line's place: the bars stand under the
+   pulse's lowest point. */
+.call-drawn {
+  position: relative;
+  width: 280px;
   height: 168px;
-  margin-bottom: calc(2rem + 56px);
+}
+.call-drawn > div:nth-child(2) {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  margin: 0 !important;
 }
 .call-line {
   --call-glow: 1;
@@ -257,6 +259,45 @@
   outline-offset: 4px;
 }
 
+/* What comes after the conversation, in its frame (call/CallFrame.js). The sound
+   stays at the height it had there, so the room above it has the height that it
+   has there, whatever stands below. Only words that need more than this room, as
+   with large text, push the sound down: that they can be read comes first.
+   *--call-top* is the page's own head, *--call-spare* what is left of the window
+   for the distances below. */
+.call-after {
+  --call-top: 60px;
+  --call-words: 13rem;
+  --call-line: 168px;
+  --call-high: 100vh;
+  --call-spare: calc(var(--call-high) - var(--call-top) - var(--call-words) - var(--call-line) - 164px);
+}
+@supports (height: 100dvh) {
+  .call-after { --call-high: 100dvh; }
+}
+.call-after > .call-above {
+  flex: none;
+  min-height: max(var(--call-words), calc((var(--call-high) - 120px - var(--call-line)) / 2));
+}
+.call-after .call-below {
+  flex: 1 0 auto;
+  padding: 3.1rem 0 24px;
+  text-align: start;
+}
+.call-after .call-player {
+  padding-top: clamp(12px, calc(var(--call-spare) * 0.6), 3.1rem);
+  padding-bottom: clamp(4px, calc(var(--call-spare) - 5rem), 24px);
+}
+.call-after .call-gap { height: clamp(12px, calc(var(--call-spare) * 0.4), 32px); }
+.call-after .call-closing {
+  margin: 0;
+  padding: 0;
+}
+/* Below the "Text Mode" button, as above. */
+@media (max-width: 880px) {
+  .call-after .call-room { padding-top: 3rem; }
+}
+
 /* Small text needs more contrast than the question has at its full size. */
 @media (max-width: 959px) {
   .call-title { color: var(--text-secondary); }
@@ -264,6 +305,7 @@
 /* A phone upright: the explanation and the question fill the words' room. */
 @media (max-width: 559px) {
   .call-room { min-height: 15.75rem; }
+  .call-after { --call-words: 15.75rem; }
 }
 /* A short one: all of it a little smaller, so that the buttons are in view. */
 @media (max-width: 559px) and (max-height: 640px) {
@@ -271,6 +313,7 @@
   .call-text { font-size: 0.9rem; line-height: 1.4; }
   .call-state { min-height: 2.75rem; }
   .call-sound { height: 124px; }
+  .call-after { --call-words: 13.75rem; --call-line: 124px; }
 }
 /* A phone on its side: the words left, the sound and the buttons right. */
 @media (max-height: 480px) and (min-width: 560px) {
@@ -295,6 +338,16 @@
   .call-newest::after { content: ''; flex-grow: 1; }
   .call-sound { grid-area: 1 / 2; height: 124px; }
   .call-below { grid-area: 2 / 2; }
+  /* The sound with Stop below it is 246 px high there, in the middle. */
+  .call-after {
+    grid-template-rows: auto 1fr;
+    align-content: start;
+    padding-top: max(8px, calc((var(--call-high) - 60px - 246px) / 2));
+  }
+  .call-after > .call-above { align-self: start; min-height: 246px; }
+  .call-after .call-room { padding-top: 0; }
+  .call-after .call-player { padding: 0; }
+  .call-after .call-gap { height: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .call-said[data-who="loore"] { animation: none; transition: none; }

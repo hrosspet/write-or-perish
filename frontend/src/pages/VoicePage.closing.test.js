@@ -116,7 +116,39 @@ test('while they play, one place holds the sound, above the player', async () =>
   };
   const { container } = render(page());
   await screen.findByRole('button', { name: 'Continue' });
-  const sound = container.querySelector('.call-played');
+  const sound = container.querySelector('.call-sound');
+  expect(sound.querySelector('canvas')).toBeInTheDocument();
   expect(sound.nextElementSibling).toContainElement(screen.getByTitle('Skip back 10s'));
   expect(sound.previousElementSibling).toHaveTextContent('Good.');
+});
+
+test('a page that was scrolled down to Stop goes up to the words that are read aloud, once', async () => {
+  const scrollTo = jest.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  window.scrollY = 239;
+  await show({ closing: { line: true, text: null } });
+  expect(scrollTo).not.toHaveBeenCalled();
+  await show({ closing: { line: true, text: 'Good.' } });
+  expect(scrollTo).toHaveBeenCalledWith(0, 0);
+  window.scrollY = 0;
+  scrollTo.mockRestore();
+});
+
+test('from the last live moment on the sound has one place: the same frame around everything', async () => {
+  // Where that place is, in pixels, is measured in a browser (docs/LIVE-CALL.md).
+  const audio = {
+    isPlaying: false, pause: jest.fn(), play: jest.fn(), chapterStartTime: () => 0, totalDuration: 5,
+  };
+  const frame = () => [...document.querySelector('.call-after').children]
+    .map((one) => one.className).filter((name) => /call-(above|sound|below)/.test(name));
+  await show({ closing: { line: true, text: null } });
+  expect(frame()).toEqual(['call-above', 'call-sound', 'call-below']);
+  expect(document.querySelector('.call-sound svg')).toBeInTheDocument();
+  expect(document.querySelector('.call-below')).toContainElement(screen.getByRole('button', { name: 'Record' }));
+  // A piece that can't be looked at: the pulse and the bars in the same place.
+  await show({ phase: 'playback', closing: { line: false, text: 'Good.' }, audio });
+  expect(frame()).toEqual(['call-above', 'call-sound', 'call-below call-player']);
+  expect(document.querySelector('.call-sound .call-drawn svg')).toBeInTheDocument();
+  // The usual reply, and while it is waited for.
+  await show({ phase: 'playback', closing: null, audio });
+  expect(frame()).toEqual(['call-above', 'call-sound', 'call-below call-player']);
 });

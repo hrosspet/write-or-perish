@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
+import CallFrame from '../call/CallFrame';
 import ClosingTurn from '../call/ClosingTurn';
 import PlayedSound from '../call/PlayedSound';
 import { useVoiceSession } from '../hooks/useVoiceSession';
@@ -1037,44 +1038,16 @@ function VoiceSession({
         </CallScreen>
       );
     }
-    return (
-      <div style={containerStyle}>
-        {textModeButton}
-        {phase === 'ready' && closingTurn}
-        {question && !(phase === 'ready' && isClosing) && <p style={{
-          fontFamily: 'var(--serif)',
-          fontStyle: 'italic',
-          fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
-          fontWeight: 300,
-          color: 'var(--text-muted)',
-          marginBottom: gleanAsks ? '10px' : '40px',
-          maxWidth: '640px',
-          textAlign: 'center',
-        }}>
-          {question}
-        </p>}
-        {gleanAsks && (
-          <p style={{
-            fontFamily: 'var(--sans)',
-            fontSize: '0.85rem',
-            fontWeight: 300,
-            color: 'var(--text-muted)',
-            lineHeight: 1.6,
-            margin: '0 0 40px 0',
-            maxWidth: '560px',
-            textAlign: 'center',
-          }}>
-            {gleanLine(gleanSource)}
-          </p>
-        )}
-
-        <EcgAnimation
-          key={phase}
-          active={phase === 'recording' && !streaming.isPaused}
-          dim={phase === 'ready'}
-          showScanline={phase === 'recording' && !streaming.isPaused}
-        />
-
+    const pulse = (
+      <EcgAnimation
+        key={phase}
+        active={phase === 'recording' && !streaming.isPaused}
+        dim={phase === 'ready'}
+        showScanline={phase === 'recording' && !streaming.isPaused}
+      />
+    );
+    const below = (
+      <>
         {phase === 'recording' && (
           <WaveformBars animated={!isStopping && !streaming.isPaused} />
         )}
@@ -1230,16 +1203,55 @@ function VoiceSession({
           )
         )}
         {approvalDialog}
+      </>
+    );
+    // After a live conversation: in the frame that its screen had.
+    if (phase === 'ready' && isClosing) {
+      return (
+        <CallFrame corner={textModeButton} above={closingTurn} sound={pulse}>{below}</CallFrame>
+      );
+    }
+    return (
+      <div style={containerStyle}>
+        {textModeButton}
+        {question && <p style={{
+          fontFamily: 'var(--serif)',
+          fontStyle: 'italic',
+          fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          marginBottom: gleanAsks ? '10px' : '40px',
+          maxWidth: '640px',
+          textAlign: 'center',
+        }}>
+          {question}
+        </p>}
+        {gleanAsks && (
+          <p style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--text-muted)',
+            lineHeight: 1.6,
+            margin: '0 0 40px 0',
+            maxWidth: '560px',
+            textAlign: 'center',
+          }}>
+            {gleanLine(gleanSource)}
+          </p>
+        )}
+
+        {pulse}
+        {below}
       </div>
     );
   }
 
   // --- PROCESSING STATE ---
   if (phase === 'processing') {
-    return (
-      <div style={containerStyle}>
-        {textModeButton}
-        <EcgAnimation active={true} showScanline={false} />
+    const pulse = <EcgAnimation active={true} showScanline={false} />;
+    const below = (
+      <>
         <PulsingDot />
         <p style={{
           fontFamily: 'var(--sans)',
@@ -1269,36 +1281,49 @@ function VoiceSession({
         >
           ✕
         </button>
+      </>
+    );
+    if (user?.live_call) return <CallFrame corner={textModeButton} sound={pulse}>{below}</CallFrame>;
+    return (
+      <div style={containerStyle}>
+        {textModeButton}
+        {pulse}
+        {below}
       </div>
     );
   }
 
   // --- PLAYBACK STATE ---
 
-  return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      minHeight: 'calc(100vh - 120px)',
-      padding: '40px 24px',
-      background: 'radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)',
-      position: 'relative',
-    }}>
-      {textModeButton}
-      {closingTurn}
-      <PlayedSound audio={audio} isLive={!!user?.live_call}>
-        <EcgAnimation
-          active={audio.isPlaying}
-          dim={!audio.isPlaying}
-          showScanline={false}
-        />
+  const pulse = (
+    <>
+      <EcgAnimation
+        active={audio.isPlaying}
+        dim={!audio.isPlaying}
+        showScanline={false}
+      />
 
-        <div style={{ marginBottom: '24px' }}>
-          <WaveformBars animated={audio.isPlaying} />
-        </div>
-      </PlayedSound>
-
+      <div style={{ marginBottom: '24px' }}>
+        <WaveformBars animated={audio.isPlaying} />
+      </div>
+    </>
+  );
+  // With the live conversation: in the frame of its screen, so that nothing
+  // moves when that gives way to this. Its cards come while it is read aloud,
+  // so there they stand below Record.
+  const isInFrame = !!user?.live_call;
+  const cards = (
+    <ProposalInline
+      size="roomy"
+      content={llmContent}
+      nodeId={lastLlmNodeIdRef.current}
+      toolCallsMeta={toolCallsMeta}
+      onContentChange={setLlmContent}
+      onError={(msg, ms) => addToast(msg, ms)}
+    />
+  );
+  const player = (
+    <>
       {/* Audio controls */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>
         <button onClick={() => audio.skipBackward()} title="Skip back 10s" style={controlButtonStyle()}>
@@ -1451,16 +1476,9 @@ function VoiceSession({
         </div>
       )}
 
-      <ProposalInline
-        size="roomy"
-        content={llmContent}
-        nodeId={lastLlmNodeIdRef.current}
-        toolCallsMeta={toolCallsMeta}
-        onContentChange={setLlmContent}
-        onError={(msg, ms) => addToast(msg, ms)}
-      />
+      {!isInFrame && cards}
 
-      <div style={{ height: '32px' }} />
+      {isInFrame ? <div className="call-gap" /> : <div style={{ height: '32px' }} />}
 
       <OfflineBanner style={{ marginBottom: '8px' }} />
 
@@ -1525,8 +1543,33 @@ function VoiceSession({
 
       {waitingLine}
 
+      {isInFrame && cards}
+
       {blockedHere === 'too_long' ? null : gleanButton}
       {approvalDialog}
+    </>
+  );
+  if (isInFrame) {
+    return (
+      <CallFrame isPlayer corner={textModeButton} above={closingTurn}
+        sound={<PlayedSound audio={audio}>{pulse}</PlayedSound>}>
+        {player}
+      </CallFrame>
+    );
+  }
+  return (
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      minHeight: 'calc(100vh - 120px)',
+      padding: '40px 24px',
+      background: 'radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)',
+      position: 'relative',
+    }}>
+      {textModeButton}
+      {pulse}
+      {player}
     </div>
   );
 }

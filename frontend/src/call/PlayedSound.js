@@ -114,19 +114,16 @@ function usePlayedWave(audio, isOn) {
 }
 
 /**
- * What the Voice page shows of the sound of a reply that it plays: the live
- * conversation's own line, drawn by that sound, in the same place
- * (docs/LIVE-CALL.md, "Page"). It rests while nothing sounds.
+ * What the Voice page shows of the sound of a reply that it plays, for an account
+ * with the live conversation: the conversation's own line, drawn by that sound,
+ * in the same place (CallFrame.js; docs/LIVE-CALL.md, "Page"). It rests while
+ * nothing sounds.
  *   audio     the player (contexts/AudioContext.js)
- *   isLive    the account has the live conversation. Else, and wherever the line
- *             can't be true: *children*, the page's pulse and bars
+ *   children  the page's pulse and bars, wherever the line can't be true. They
+ *             have the line's place, so nothing moves
  */
-export default function PlayedSound({ audio, isLive, children }) {
-  const wave = usePlayedWave(audio, isLive && !!audio.whatPlays);
-  if (!wave) return children;
-  return (
-    <div className="call-played">
-      <CallLine wave={wave} state="speaking" />
-    </div>
-  );
+export default function PlayedSound({ audio, children }) {
+  const wave = usePlayedWave(audio, !!audio.whatPlays);
+  return wave ? <CallLine wave={wave} state="speaking" />
+    : <div className="call-drawn">{children}</div>;
 }
