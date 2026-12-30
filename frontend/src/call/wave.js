@@ -4,8 +4,8 @@
 // sample of that time, as sound swings. Nothing is drawn here (CallLine.js).
 
 export const POINT_MS = 20;
-const SILENT = 0.002; // below this Loore's voice is silent
-const POINTS = 1024; // 20 s: more than the widest screen shows
+export const SILENT = 0.002; // below this Loore's voice is silent
+export const POINTS = 1024; // 20 s: more than the widest screen shows
 
 // The highest sample of a stretch, or the lowest, between -1 and 1.
 export function peakOf(samples, from, to, highest, scale = 1) {
@@ -16,7 +16,7 @@ export function peakOf(samples, from, to, highest, scale = 1) {
   return peak * scale;
 }
 
-const isHigh = (moment) => moment % 2 === 0;
+export const isHigh = (moment) => moment % 2 === 0;
 
 // INTRODUCED HEURISTICS. A microphone may hear the person much more quietly
 // than Loore's voice is made. Their part of the line is drawn up to this many

@@ -136,6 +136,18 @@
 }
 /* The drawn pulse brings a margin for the Voice page. */
 .call-sound > div { flex: none; margin-bottom: 0 !important; }
+/* Under Loore's closing words: in the place of the page's pulse and as high.
+   The margin is the pulse's own and the place of the bars under it (32 and
+   24 px), so that nothing below moves when one takes the place of the other. */
+.call-closing-sound {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 100%;
+  max-width: 440px;
+  height: 168px;
+  margin-bottom: calc(2rem + 56px);
+}
 .call-line {
   --call-glow: 1;
   display: block;

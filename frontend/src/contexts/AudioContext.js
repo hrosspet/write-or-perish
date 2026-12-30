@@ -1014,6 +1014,26 @@ export const AudioProvider = ({ children }) => {
       : prev));
   }, []);
 
+  // What sounds now, for a picture of it (call/ClosingSound.js): the files, the
+  // one that plays, and the place in it. It is only read here: the sound itself
+  // is not led through anything.
+  const whatPlays = useCallback(() => {
+    const el = audioRef.current;
+    const pieces = allChunkUrlsRef.current;
+    const url = pieces[currentChunkIndexRef.current] || (el && el.currentSrc) || null;
+    const loaded = el && el.buffered && el.buffered.length
+      ? el.buffered.end(el.buffered.length - 1) : 0;
+    return {
+      urls: pieces.length ? [...pieces] : [url].filter(Boolean),
+      url,
+      time: el ? el.currentTime : 0,
+      rate: el ? el.playbackRate : 1,
+      isSounding: !!el && !el.paused && !el.ended,
+      hasEnded: !!el && el.ended,
+      isLoaded: loaded > 0 && loaded >= el.duration - 0.1,
+    };
+  }, []);
+
   const value = {
     currentAudio,
     isPlaying,
@@ -1031,6 +1051,7 @@ export const AudioProvider = ({ children }) => {
     setGeneratingTTS,
     waitingForChunks,
     queueFinishedCount,
+    whatPlays,
     chapterStartTime,
     loadAudio,
     loadAudioQueue,

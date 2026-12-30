@@ -102,3 +102,19 @@ test('there was nothing to say: the page asks its question again', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Record' }));
   expect(mockSession.handleStart).toHaveBeenCalled();
 });
+
+test('while they play, one place holds the sound, above the player', async () => {
+  mockSession = {
+    phase: 'playback', handleStart: jest.fn(), handleContinue: jest.fn(),
+    closing: { line: false, text: 'Good.' },
+    audio: {
+      isPlaying: true, pause: jest.fn(), play: jest.fn(), chapterStartTime: () => 0, totalDuration: 5,
+      whatPlays: () => ({ urls: [], url: null, time: 0, rate: 1 }),
+    },
+  };
+  const { container } = render(page());
+  await screen.findByRole('button', { name: 'Continue' });
+  const sound = container.querySelector('.call-closing-sound');
+  expect(sound.nextElementSibling).toContainElement(screen.getByTitle('Skip back 10s'));
+  expect(sound.previousElementSibling).toHaveTextContent('Good.');
+});
