@@ -276,7 +276,7 @@ private struct LiveButtons: View {
             .frame(minHeight: 50, alignment: .top)
             .padding(.bottom, 6)
             HStack(spacing: 24) {
-                if call.hasSound, state != .paused { placeMenu } else { side }
+                if call.hasSound, state != .paused { PlaceMenu(call: call) } else { side }
                 middle
                 if state == .paused { side } else { beside }
             }
@@ -342,8 +342,14 @@ private struct LiveButtons: View {
         }
     }
 
-    /// Where Loore's voice is heard.
-    private var placeMenu: some View {
+}
+
+/// Where Loore's voice is heard. A view of its own: the buttons beside it are drawn anew
+/// several times a second, and an open menu must not be, or a tap on it can be lost.
+private struct PlaceMenu: View {
+    let call: CallController
+
+    var body: some View {
         Menu {
             Picker("Sound", selection: Binding(get: { call.place }, set: { call.choose($0) })) {
                 ForEach(call.places) { Label($0.name, systemImage: $0.symbol).tag($0) }
@@ -354,13 +360,14 @@ private struct LiveButtons: View {
         .accessibilityLabel("Sound: \(call.place.name)")
         .accessibilityIdentifier("call.place")
     }
+}
 
-    private func quiet<Icon: View>(@ViewBuilder _ icon: () -> Icon) -> some View {
-        icon()
-            .font(.system(size: 16))
-            .foregroundStyle(LooreColor.textSecondary)
-            .frame(width: 44, height: 44)
-            .overlay(Circle().stroke(LooreColor.borderHover, lineWidth: 1))
-            .contentShape(Circle())
-    }
+/// The look of the two beside Stop.
+@MainActor private func quiet<Icon: View>(@ViewBuilder _ icon: () -> Icon) -> some View {
+    icon()
+        .font(.system(size: 16))
+        .foregroundStyle(LooreColor.textSecondary)
+        .frame(width: 44, height: 44)
+        .overlay(Circle().stroke(LooreColor.borderHover, lineWidth: 1))
+        .contentShape(Circle())
 }
