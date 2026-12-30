@@ -33,7 +33,7 @@ struct ClosingTurn: Equatable {
     /// Nothing more is asked.
     private(set) var isOver = false
 
-    private let place: Int?
+    let place: Int?
     private let isAloud: Bool
 
     /// `placeId`: what the turn stands under (the entry of Stop, else Loore's last answer).
