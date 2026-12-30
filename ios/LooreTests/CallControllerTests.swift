@@ -633,7 +633,7 @@ final class CallControllerTests: XCTestCase {
         }
         turn.start()
         for _ in 0..<400 where turn.state != .recording { try await Task.sleep(nanoseconds: 5_000_000) }
-        time.pass(6000) // the server doesn't answer the start
+        time.pass(CallRules.startWithin + 1000) // the server doesn't answer the start
         XCTAssertEqual(turn.state, .recording)
         XCTAssertFalse(call.isOn)
         XCTAssertTrue(call.hasSound)
