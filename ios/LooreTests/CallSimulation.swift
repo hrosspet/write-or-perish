@@ -925,7 +925,9 @@ final class CallSimulation {
         }
 
         var t = 0.0
-        while t < endAt + 9000 {
+        // Stop as Loore begins to speak: that answer is said to its end.
+        func isBeingSaid() -> Bool { state == CallPicture.State.speaking.rawValue && outcomes.isEmpty }
+        while t < endAt + 9000 || (isBeingSaid() && t < endAt + 60000) {
             for step in plan where step.at > t - Self.frameMs && step.at <= t { step.what() }
             if options.lively != nil, !isEnded {
                 goOnLively(t)
