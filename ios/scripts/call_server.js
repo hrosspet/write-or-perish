@@ -235,7 +235,7 @@ function speech(text) {
 function quiet(text) {
   const name = path.basename(speech(text).url);
   const data = fs.readFileSync(path.join(folder, 'voice', name));
-  data.fill(0, data.indexOf('data') + 8);
+  if (!process.env.LOUD) data.fill(0, data.indexOf('data') + 8); // nobody hears GitHub's machine
   fs.writeFileSync(path.join(folder, 'voice', `quiet-${name}`), data);
   return { audio_url: `/media/voice/quiet-${name}`, duration: samplesOf(path.join(folder, 'voice', name)).length / 24000 };
 }

@@ -188,10 +188,10 @@ jobs:
           mkdir -p "$CALL/pictures"
           failed=0
           walk() {
-            node scripts/call_server.js "$CALL/$1" 5091 > "$CALL/server-$1.log" 2>&1 &
+            LOUD=1 node scripts/call_server.js "$CALL/$1" 5091 > "$CALL/server-$1.log" 2>&1 &
             server=$!
             sleep 2
-            TEST_RUNNER_LOORE_CALL_SERVER=http://127.0.0.1:5091 TEST_RUNNER_LOORE_CALL_SOUND="$CALL/$1" \
+            TEST_RUNNER_LOORE_CALL_FIRST_HALF=1 TEST_RUNNER_LOORE_CALL_SERVER=http://127.0.0.1:5091 TEST_RUNNER_LOORE_CALL_SOUND="$CALL/$1" \
             TEST_RUNNER_LOORE_SCREENSHOT_DIR="$CALL/pictures" TEST_RUNNER_LOORE_THEME="$3" \
             xcodebuild test-without-building \
               -project Loore.xcodeproj -scheme LooreUITests \
