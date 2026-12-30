@@ -13,8 +13,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.InfiniteAnimationPolicy
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,6 +32,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -68,6 +74,7 @@ import org.loore.core.voice.VoiceScreenModel
 import org.loore.core.voice.VoiceTurnController
 import org.loore.core.voice.VoiceTurnController.Closing
 import org.loore.core.voice.VoiceTurnController.State
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -403,6 +410,7 @@ class PlaybackPictureTest {
             val end = ((time.now - since!!) * CallVoice.RATE / 1000).toInt()
             FloatArray(count) { i -> (end - count + i).let { if (it < 0) 0f else voice(it) } }
         }
+        liveWave.shownAt() // The drawn pulse goes out from here on, not only when the picture is taken.
         repeat(170) {
             compose.mainClock.advanceTimeBy(20)
             liveWave.look()
@@ -452,7 +460,48 @@ class PlaybackPictureTest {
     /** Longer than their room, the words scroll in it. */
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
-    fun alsoUnderLongWords() = staysInItsPlace("small-long", List(8) { "The question about the garden is still open." }.joinToString(" "))
+    fun alsoUnderLongWords() {
+        staysInItsPlace("small-long", LONG_WORDS)
+        val words = compose.onNodeWithTag("voice.closing.text")
+        val range = words.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("they are longer than their room", range.maxValue() > 0)
+        scrollToTheEnd(words)
+        assertEquals("and can be read to their end", range.maxValue(), range.value(), 1f)
+    }
+
+    /** (The test holds the clock, so `performScrollTo` can't be used.) */
+    private fun scrollToTheEnd(node: SemanticsNodeInteraction) {
+        val scroll = node.fetchSemanticsNode().config[SemanticsActions.ScrollBy].action!!
+        compose.runOnUiThread { scroll(0f, 10_000f) }
+        pass(3000)
+    }
+
+    /** With large text short words move nothing; long ones push the line down, and the page scrolls: all can be read. */
+    @Test
+    fun withLargeTextTheLineStaysToo() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        staysInItsPlace("large", within = 3f)
+    }
+
+    /** The largest text on a low screen. */
+    @Test
+    @Config(qualifiers = "w360dp-h480dp-xhdpi")
+    fun largeWordsAreNotSqueezed() {
+        RuntimeEnvironment.setFontScale(2f)
+        turn = turn.copy(replyContent = LONG_WORDS)
+        show(whole = true)
+        val words = compose.onNodeWithTag("voice.closing.text")
+        assertFalse("no scroll inside the scroll", SemanticsProperties.VerticalScrollAxisRange in words.fetchSemanticsNode().config)
+        // Eight sentences on this width at twice the size are more than eight lines.
+        val box = words.getUnclippedBoundsInRoot()
+        assertTrue("whole: ${box.bottom - box.top}", (box.bottom - box.top).value > 8 * 40)
+        val noting = compose.onNodeWithTag("voice.closing.noting").getUnclippedBoundsInRoot()
+        val line = compose.onNodeWithTag("voice.playback.line").getUnclippedBoundsInRoot()
+        assertTrue("one below the other", noting.top >= box.bottom && line.top >= noting.bottom)
+        // The page's own scroll is the only one there is.
+        scrollToTheEnd(compose.onNode(hasScrollAction()))
+        compose.onNodeWithTag("voice.continue").assertIsDisplayed()
+    }
 
     @Test
     @Config(qualifiers = "w360dp-h500dp-xhdpi")
@@ -486,6 +535,10 @@ class PlaybackPictureTest {
         assertEquals(24f, (play.top - bars.bottom).value, 0.5f)
         val screen = compose.onNodeWithTag("voice.screen").getUnclippedBoundsInRoot()
         assertEquals("centred", (pulse.top - screen.top).value, (screen.bottom - goOn.bottom).value, 1f)
+    }
+
+    private companion object {
+        val LONG_WORDS = List(8) { "The question about the garden is still open." }.joinToString(" ")
     }
 
     /** Both pages side by side, with a thin line through the live one's rest. */

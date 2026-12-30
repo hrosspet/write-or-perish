@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.widthIn
@@ -45,8 +46,9 @@ private const val ASKS_MS = 100L
 /**
  * How the Voice page is laid out. [rest]: from the upper edge of the column to where the
  * line rests; null: the page is centred, as it is without a live conversation.
+ * [isLarge]: with large text nothing is squeezed into the room above the line.
  */
-internal data class VoicePageLayout(val rest: Dp? = null, val boxHeight: Dp = ECG_BOX.height) {
+internal data class VoicePageLayout(val rest: Dp? = null, val boxHeight: Dp = ECG_BOX.height, val isLarge: Boolean = false) {
     val arrangement: Arrangement.Vertical get() = if (rest == null) Arrangement.Center else Arrangement.Top
 }
 
@@ -70,8 +72,9 @@ internal fun VoiceColumn(state: VoiceScreenState, queue: ChunkQueue, width: Dp, 
     val isPlaced = queue.wave?.isOn() == true && !place.isOnItsSide && state.screen.ready && state.screen.interrupted == null &&
         (isClosing || isPlayed || turn.phase == Phase.PROCESSING)
     // With large text the "Text Mode" button stands above the column, not over it.
-    val above = if (fontScale >= 1.3f) (24 + 16 * fontScale).dp else 0.dp
-    val layout = if (isPlaced) VoicePageLayout(place.rest - PAGE_ROOM - above, place.boxHeight) else VoicePageLayout()
+    val isLarge = fontScale >= 1.3f
+    val above = if (isLarge) (24 + 16 * fontScale).dp else 0.dp
+    val layout = if (isPlaced) VoicePageLayout(place.rest - PAGE_ROOM - above, place.boxHeight, isLarge) else VoicePageLayout()
     CompositionLocalProvider(LocalVoicePage provides layout) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), content = content)
     }
@@ -80,14 +83,15 @@ internal fun VoiceColumn(state: VoiceScreenState, queue: ChunkQueue, width: Dp, 
 /**
  * What stands above the line, or above the pulse of Record's page and of "Thinking"
  * ([isPulse]), which has always its full size: it ends where that begins, and has no more
- * room (`inRoom`). On a centred page it is as high as it is.
+ * room (`inRoom`). With large text long words push the line down instead, and the page
+ * scrolls. On a centred page it is as high as it is.
  */
 @Composable
 internal fun OverTheLine(isPulse: Boolean = false, content: @Composable ColumnScope.(inRoom: Boolean) -> Unit = {}) {
     val page = LocalVoicePage.current
     val room = page.rest?.let { (it - (if (isPulse) ECG_BOX.height else page.boxHeight) * LINE_REST).coerceAtLeast(0.dp) }
     Column(
-        if (room == null) Modifier else Modifier.height(room),
+        if (room == null) Modifier else if (page.isLarge) Modifier.heightIn(min = room) else Modifier.height(room),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Bottom,
     ) { content(room != null) }

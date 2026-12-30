@@ -238,7 +238,7 @@ private fun ColumnScope.PhaseContent(
 /**
  * Over Record, and over the player, after a live conversation: the few words Loore closes
  * with, and that it notes things down. Nothing here waits for the person. [inRoom]: words
- * that are longer than the room above the line scroll in it.
+ * that are longer than the room above the line scroll in it (large text doesn't).
  */
 @Composable
 private fun ColumnScope.ClosingTurn(turn: VoiceTurnController.Snapshot, onLink: (String) -> Unit, inRoom: Boolean) {
@@ -247,13 +247,14 @@ private fun ColumnScope.ClosingTurn(turn: VoiceTurnController.Snapshot, onLink: 
     // Below the "Text Mode" button when the page is long.
     if (!inRoom) Spacer(Modifier.height(32.dp))
     val scroll = rememberScrollState()
+    val scrolls = inRoom && !LocalVoicePage.current.isLarge
     val content = turn.replyContent.takeIf { turn.closing != Closing.NONE }.orEmpty()
     val said = ProposalParser.stripProposalSections(content).trim()
     if (said.isNotEmpty()) {
         MarkdownView(
             said, MarkdownStyle.focal, onLink,
             Modifier.widthIn(max = 560.dp)
-                .then(if (inRoom) Modifier.weight(1f, fill = false).hazyEnds(scroll).verticalScroll(scroll) else Modifier)
+                .then(if (scrolls) Modifier.weight(1f, fill = false).hazyEnds(scroll).verticalScroll(scroll) else Modifier)
                 .padding(bottom = if (inRoom) 16.dp else 40.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.text"),
         )
