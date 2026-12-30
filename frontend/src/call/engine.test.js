@@ -2136,6 +2136,180 @@ describe('the connection', () => {
   });
 });
 
+// A full connection: the server answers the start after many seconds.
+describe('the start is not answered yet', () => {
+  // *talks*: [voice, pause] in ms, one after another, without a word.
+  const untilStarted = (talks) => {
+    const c = call({ parentId: 5 });
+    c.send('offline', { starting: true });
+    c.wait(500);
+    talks.forEach(([voice, pause]) => {
+      c.send('sound', { since: 80 });
+      c.wait(voice);
+      c.send('silence', { since: 0 });
+      c.wait(pause);
+    });
+    return c;
+  };
+  const starts = (c) => {
+    c.send('offline');
+    c.wait(200);
+    c.send('online');
+  };
+  const many = (n) => Array(n).fill('and then').join(' ');
+
+  test('what is said meanwhile is kept in one piece, and answered as one', () => {
+    const c = untilStarted([[4000, 900], [5000, 1500], [3000, 4000]]);
+    expect(c.all).toEqual([]);
+    expect(c.state()).toBe('listening'); // no "Reconnecting": the page says "Starting"
+    starts(c);
+    expect(c.all).toEqual([{ type: 'commit', segment: 1 }]);
+    // 12 s are understood for 3 s, one word after another.
+    ['I had', 'I had a free evening', 'I had a free evening. I cleaned the kitchen.',
+      'I had a free evening. I cleaned the kitchen. And the letter',
+    ].forEach((text) => { c.wait(900); c.words(1, text); });
+    c.wait(900);
+    expect(c.turns()).toHaveLength(0);
+    const text = 'I had a free evening. I cleaned the kitchen. And the letter is still not written.';
+    c.words(1, text, { final: true });
+    expect(c.turns()).toMatchObject([{
+      text, parentId: 5, missing: false, segments: [1],
+    }]);
+    c.answer(11, 12);
+    c.speak(12, REPLY);
+    expect(c.state()).toBe('speaking');
+  });
+
+  test('19 s without a pause, and they still speak when it comes: no noise, and nothing is lost', () => {
+    const c = call();
+    c.send('offline', { starting: true });
+    c.send('sound', { since: 80 });
+    c.wait(19000);
+    starts(c);
+    c.wait(2500); // its first word may take this long
+    expect(c.all).toEqual([]);
+    for (let i = 1; i < 7; i += 1) {
+      c.words(1, many(i * 8));
+      c.wait(800);
+    }
+    c.send('silence', { since: 0 });
+    c.wait(400);
+    expect(c.all).toEqual([{ type: 'commit', segment: 1 }]);
+    // They go on. Those words wait until the ones before them are understood.
+    c.send('sound', { since: 80 });
+    c.words(1, many(56));
+    c.wait(1500);
+    c.words(1, many(64));
+    c.wait(1500);
+    c.words(1, `${many(64)} I went.`, { final: true });
+    c.wait(700);
+    expect(c.turns()).toHaveLength(0); // somebody speaks
+    c.send('silence', { since: 0 });
+    c.wait(700);
+    expect(c.turns()).toHaveLength(0);
+    c.words(2, 'It was late.', { final: true });
+    c.wait(400);
+    expect(c.turns()).toMatchObject([{ missing: false, segments: [1, 2] }]);
+    expect(c.last('turn').text).toMatch(/I went\. It was late\.$/);
+  });
+
+  test('a second sentence waits as long as the first one is still being understood', () => {
+    const c = untilStarted([[15000, 500]]);
+    starts(c);
+    c.wait(300);
+    c.send('sound', { since: 80 });
+    c.wait(600);
+    c.send('silence', { since: 0 });
+    for (let i = 1; i < 6; i += 1) {
+      c.wait(900);
+      c.words(1, many(i * 8));
+    }
+    // 4 s after its own end: neither lost nor asked for from the recording.
+    expect(c.turns()).toHaveLength(0);
+    // But when nothing more comes at all, it is.
+    c.wait(RULES.LAST_WORDS_MS + 100);
+    expect(c.turns()).toMatchObject([{ missing: true }]);
+  });
+
+  test('once that is over, everything is noticed as fast as ever', () => {
+    const c = untilStarted([[8000, 500]]);
+    starts(c);
+    c.wait(900);
+    c.words(1, 'I had a free evening.', { final: true });
+    c.wait(400);
+    expect(c.turns()).toHaveLength(1);
+    // A sound without a word is a noise after 3 s: the reply may begin.
+    c.answer(11, 12);
+    c.send('sound', { since: 0 });
+    c.send('text', { replyId: 12, text: REPLY });
+    c.send('part', {
+      replyId: 12, index: 0, url: '/p0', seconds: 3, text: REPLY,
+    });
+    c.wait(RULES.NOISE_MS - 100);
+    expect(c.count('begin')).toBe(0);
+    c.wait(300);
+    expect(c.count('begin')).toBe(1);
+    // And words that don't come are missed after 2.5 s.
+    const d = untilStarted([[8000, 500]]);
+    starts(d);
+    d.wait(600);
+    d.send('sound', { since: 80 });
+    d.wait(300);
+    d.words(1, 'I had a free evening and', { final: true });
+    d.wait(700);
+    d.send('silence', { since: 0 });
+    d.wait(RULES.COMMIT_MS + RULES.LAST_WORDS_MS - 100);
+    expect(d.turns()).toHaveLength(0);
+    d.wait(200);
+    expect(d.turns()).toMatchObject([{ segments: [1, 2], missing: true }]);
+  });
+
+  test('nobody has spoken: the conversation begins as ever', () => {
+    const c = untilStarted([]);
+    c.wait(12000);
+    starts(c);
+    expect(c.all).toEqual([]);
+    c.say('Good evening');
+    c.wait(700);
+    expect(c.turns()).toMatchObject([{ text: 'Good evening' }]);
+  });
+
+  test('Stop meanwhile is the recording\'s, as ever; the answer after it changes nothing', () => {
+    const c = untilStarted([[3000, 1500]]);
+    expect(c.send('stop')).toEqual([{ type: 'deaf' }, { type: 'commit', segment: 1 }]);
+    expect(c.wait(RULES.ENDING_MS - 100)).toEqual([]);
+    expect(c.state()).toBe('ending');
+    expect(c.wait(200)).toEqual([
+      { type: 'over', reason: 'recording', why: 'finalize', parentId: 5 }]);
+    starts(c);
+    c.words(1, 'Good evening.', { final: true });
+    expect(c.wait(5000)).toEqual([]);
+    expect(c.state()).toBe('ended');
+    // Nothing was said: at once.
+    expect(untilStarted([]).send('stop')).toEqual([
+      { type: 'deaf' },
+      { type: 'over', reason: 'recording', why: 'finalize', parentId: 5 }]);
+  });
+
+  test('no answer in time: the recording goes on alone, and says why', () => {
+    const c = untilStarted([[8000, 11000]]);
+    expect(c.send('plain', { why: 'slow', atOnce: true })).toEqual([
+      { type: 'over', reason: 'recording', why: 'slow', parentId: 5 }]);
+    starts(c);
+    expect(c.wait(5000)).toEqual([]);
+  });
+
+  test('answered, but the transcription does not come: from then on it is like any break', () => {
+    const c = untilStarted([[8000, 4000]]);
+    c.send('offline');
+    c.wait(1600);
+    expect(c.state()).toBe('reconnecting');
+    expect(c.turns()).toHaveLength(0);
+    c.wait(RULES.OFFLINE_MS);
+    expect(c.turns()).toMatchObject([{ text: '', missing: true }]);
+  });
+});
+
 describe('what goes wrong with a reply', () => {
   test('it fails: said so, the entry stays open and goes with the next words', () => {
     const c = call();

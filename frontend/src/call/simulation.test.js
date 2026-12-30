@@ -59,6 +59,13 @@ test('whatever breaks, every word stands in the thread once', async () => {
   expect(wrong).toEqual([]);
 }, 3600000);
 
+test('also when the server answers the start only after many seconds', async () => {
+  const { wrong } = await calls(Number(env.LATE || 6), {
+    ...USUAL, startsWithin: 20000, openaiFails: false, networkFails: false, ...OPTIONS,
+  });
+  expect(wrong).toEqual([]);
+}, 3600000);
+
 test('a conversation: whole sentences, and an answer soon', async () => {
   const { wrong, all } = await calls(Number(env.TALKS || env.COUNT || 3), {
     ...USUAL, conversation: true, openaiFails: false, networkFails: false, listening: 0, failed: 0,

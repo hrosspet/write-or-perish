@@ -135,8 +135,16 @@ export function createSession({
 
   const goOnAlone = (why, atOnce = false) => dispatch({ type: 'plain', why, atOnce });
 
-  const start = starting.then((started) => { callId = started.call_id; return started; });
-  start.catch(() => goOnAlone('refused', true));
+  // Whether the engine was told that there is no transcription (yet).
+  let isOffline = false;
+  const start = starting.then((started) => {
+    callId = started.call_id;
+    // From now on it is a connection like any other that is not there.
+    if (isOffline && !over) dispatch({ type: 'offline' });
+    return started;
+  });
+  // Without an answer the connection was too slow, or gone.
+  start.catch((error) => goOnAlone(error && error.response ? 'refused' : 'slow', true));
 
   // Without a secret there is no live transcription, now or in a minute.
   const isRefused = (error) => !mayPass(error)
@@ -155,10 +163,18 @@ export function createSession({
   };
 
   const transcriber = createTranscriber({
+    ready: start,
     getSecret,
     onWords: (words) => dispatch({ type: 'words', ...words }),
-    onOffline: () => dispatch({ type: 'offline' }),
-    onOnline: () => dispatch({ type: 'online' }),
+    onOffline: () => {
+      isOffline = true;
+      dispatch({ type: 'offline' });
+    },
+    onOnline: () => {
+      if (!isOffline) return;
+      isOffline = false;
+      dispatch({ type: 'online' });
+    },
   });
 
   // Events that come while commands are carried out wait their turn.
@@ -572,6 +588,11 @@ export function createSession({
       } catch (error) {
         goOnAlone('refused', true);
         return;
+      }
+      // The server has not answered yet: what is said is kept until then.
+      if (callId === null && !over) {
+        isOffline = true;
+        dispatch({ type: 'offline', starting: true });
       }
       // Not started by the press, or interrupted before anybody listened
       // for it: no event comes of that, and nothing would be heard.
