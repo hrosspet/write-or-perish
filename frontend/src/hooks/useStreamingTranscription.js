@@ -1145,11 +1145,17 @@ export function useStreamingTranscription(options = {}) {
       initSucceeded = true;
 
       const durationOffset = listedIndex * (chunkIntervalMs / 1000);
-      await startMediaRecorder({
+      const records = await startMediaRecorder({
         startingChunkIndex: listedIndex,
         durationOffset,
         forceMimeFamily: existingMimeType || null,
       });
+      // Left before there was a microphone: the session stays with whoever has
+      // it. (After Stop it is claimed all the same, to be finalized.)
+      if (records === false && claimRef.current !== claim) {
+        settleClaim(false);
+        return;
+      }
 
       try {
         const next = await claimSession(existingSessionId, listedIndex);

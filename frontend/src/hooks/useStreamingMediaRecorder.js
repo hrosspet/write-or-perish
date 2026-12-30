@@ -68,6 +68,9 @@ export function useStreamingMediaRecorder({
   // Stop was pressed: whatever is still on its way (a microphone that was
   // asked for, a cut) records nothing any more.
   const stoppedRef = useRef(false);
+  // The stop under way, or done: whoever asks once more waits for the same
+  // last sound.
+  const stoppingRef = useRef(null);
   // Counts the recordings: a microphone that is granted late belongs to the
   // one it was asked for.
   const runRef = useRef(0);
@@ -150,6 +153,7 @@ export function useStreamingMediaRecorder({
     cuttingRef.current = null;
     freshRef.current = null;
     stoppedRef.current = false;
+    stoppingRef.current = null;
     runRef.current += 1;
     setInterrupted(false);
     setMediaBlob(null);
@@ -334,6 +338,9 @@ export function useStreamingMediaRecorder({
     resetRecording();
     const run = runRef.current;
     audioRef.current = audio;
+    // At once: stopped before there is a microphone, a continued recording
+    // still has the chunks from before.
+    chunkIndexRef.current = startingChunkIndex;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       const err = new Error('MediaDevices API not supported');
@@ -647,7 +654,7 @@ export function useStreamingMediaRecorder({
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [resumeRecording]);
 
-  const stopRecording = useCallback(async () => {
+  const stopNow = useCallback(async () => {
     stoppedRef.current = true;
     pendingResumeRef.current = false;
     if (cuttingRef.current) {
@@ -691,6 +698,11 @@ export function useStreamingMediaRecorder({
     if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
     return Promise.resolve();
   }, []);
+
+  const stopRecording = useCallback(() => {
+    if (!stoppingRef.current) stoppingRef.current = stopNow();
+    return stoppingRef.current;
+  }, [stopNow]);
 
   // What a live conversation needs of the recording that runs along with it
   // (useStreamingTranscription, `along`).

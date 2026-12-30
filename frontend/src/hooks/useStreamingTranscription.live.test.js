@@ -264,6 +264,64 @@ describe('after Stop', () => {
     expect(result.current.sessionState).toBe('idle');
   });
 
+  // A recording that is continued: 4 chunks are listed, the claim may name more.
+  const continued = async (next) => {
+    let grant;
+    const late = newTrack();
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+    mockPost.mockImplementation((url) => Promise.resolve({
+      data: /claim$/.test(url) ? { next_chunk_index: next } : {},
+    }));
+    const hook = renderHook(() => useStreamingTranscription({}));
+    let resumed;
+    act(() => { resumed = hook.result.current.resumeStreaming('s9', 9, 4, 'audio/webm'); });
+    await flush();
+    const granted = async () => {
+      grant({ getTracks: () => [late], getAudioTracks: () => [late] });
+      await act(async () => { await resumed; });
+    };
+    return { ...hook, granted, late };
+  };
+
+  test.each([[4], [5]])('Continue, and Stop before there is a microphone: what was recorded earlier is '
+    + 'counted (%d chunks)', async (next) => {
+    const { result, granted, late } = await continued(next);
+    let stopped;
+    act(() => { stopped = result.current.stopStreaming({ parent_id: 5 }); });
+    await granted();
+    await act(async () => { await stopped; });
+    expect(late.readyState).toBe('ended');
+    expect(recorders).toHaveLength(0);
+    const [, body] = mockPost.mock.calls.find(([url]) => /finalize$/.test(url));
+    expect(body.total_chunks).toBe(next);
+  });
+
+  test('Continue, and the page is left before there is a microphone: the session is not claimed', async () => {
+    const { result, granted, late } = await continued(4);
+    act(() => result.current.cancelStreaming());
+    await granted();
+    expect(late.readyState).toBe('ended');
+    expect(mockPost.mock.calls.filter(([url]) => /claim$|finalize$/.test(url))).toEqual([]);
+    expect(result.current.sessionState).toBe('idle');
+  });
+
+  test('who asks for the stop once more waits for the same last sound', async () => {
+    const { along, result } = await record();
+    recorders[0].silent = true; // its last sound takes long
+    act(() => { along.stop(); });
+    along.goOn({ stopped: true });
+    let finalized = false;
+    act(() => { result.current.stopStreaming({ parent_id: 5 }).then(() => { finalized = true; }); });
+    await flush();
+    expect(finalized).toBe(false);
+    await act(async () => { recorders[0].give(); recorders[0].onstop(); });
+    await flush();
+    expect(finalized).toBe(true);
+    expect(chunks()).toHaveLength(1);
+    const [, body] = mockPost.mock.calls.find(([url]) => /finalize$/.test(url));
+    expect(body.total_chunks).toBe(1);
+  });
+
   test('the page is left before anything is recorded: the microphone that is granted then is given back', async () => {
     let grant;
     const late = newTrack();
