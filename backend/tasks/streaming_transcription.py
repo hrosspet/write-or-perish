@@ -2109,8 +2109,9 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
             # All of its sound that is here was answered before.
             _reply_without_a_recording(
                 draft, live[0], parent_id, promised, closing,
+                # (Beside a usual reply the page would not follow it.)
                 VOICE_REPLY_SKIPPED_NO_SOUND
-                if look.missing or look.gaps else None)
+                if closing and (look.missing or look.gaps) else None)
             _remove_sound_folder(user_id, session_id)
             return {'session_id': session_id, 'status': 'completed'}
         elif is_owed:

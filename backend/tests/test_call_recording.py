@@ -231,11 +231,13 @@ def test_a_promise_while_the_sound_is_still_the_entrys(
     assert queued["promised"] is True
 
 
-@pytest.mark.parametrize("promise", [False, True])
+@pytest.mark.parametrize("promise, gave_way", [
+    (False, False), (True, False), (True, True)])
 def test_the_last_piece_never_came(
-        st, alice, monkeypatch, promise):  # noqa: F811
+        st, alice, monkeypatch, promise, gave_way):  # noqa: F811
     """The page has announced one more than is here. Loore closes, and it is
-    said that no sound was received: nothing is lost without a word."""
+    said that no sound was received: nothing is lost without a word. A usual
+    reply comes alone, because the page would not follow it."""
     call, entry, reply, root = _entry(alice, "Add milk to my list.")
     if promise:
         live_call.promise_change(reply.id)
@@ -246,9 +248,11 @@ def test_the_last_piece_never_came(
     clock.time.side_effect = itertools.count(time.time(), 200)
     clock.sleep = MagicMock()
     monkeypatch.setattr(st, "time", clock)
-    draft = _finalize(st, alice, total + 1, reply)
-    assert call_recording.stop_fields(draft)["closing"] is True
-    assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_SOUND
+    draft = _finalize(st, alice, total + 1, reply, gave_way=gave_way)
+    assert draft.llm_node_id is not None
+    assert ("closing" in call_recording.stop_fields(draft)) is not gave_way
+    assert draft.streaming_warning == (
+        None if gave_way else st.VOICE_REPLY_SKIPPED_NO_SOUND)
 
 
 def test_what_stop_brings_is_found_out_by_the_first_run(

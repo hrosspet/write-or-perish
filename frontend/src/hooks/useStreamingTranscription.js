@@ -604,7 +604,7 @@ export function useStreamingTranscription(options = {}) {
           { params: { recording: 1, device_key: RECORDING_DEVICE_KEY } });
         if (cancelled) return;
         if (res.data.streaming_status === 'completed'
-            && (res.data.content || (liveRef.current
+            && (res.data.content || res.data.warning || (liveRef.current
               && (res.data.llm_node_id || res.data.user_node_id || res.data.closing)))) {
           console.log('[StreamingTranscription] Polling recovery: transcription already complete');
           finish(res.data);

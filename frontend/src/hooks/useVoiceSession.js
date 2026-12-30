@@ -585,7 +585,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       const finalTranscript = data.content || transcriptRef.current;
       // (After a live conversation there may be an answer without new words,
       // or an entry that got none.)
-      if (!finalTranscript.trim() && !data.llmNodeId && !data.userNodeId) {
+      const isSaved = !!finalTranscript.trim() || !!data.userNodeId;
+      if (!isSaved && !data.llmNodeId && !data.warning) {
         setPhase('ready');
         return;
       }
@@ -598,7 +599,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       if (data.warning) {
         // #513: a recording with no transcribed text is saved as a failure
         // note only (the server's "*Note: ..." line); Glean has nothing to read.
-        if (onEntrySavedRef.current) {
+        // (After a live conversation there may be no entry: no sound came, or
+        // a change that Loore has promised is refused.)
+        if (isSaved && onEntrySavedRef.current) {
           onEntrySavedRef.current({
             noText: finalTranscript.trimStart().startsWith('*Note:'),
             warning: true,
