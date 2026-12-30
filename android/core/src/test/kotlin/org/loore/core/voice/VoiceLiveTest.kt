@@ -407,6 +407,29 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertEquals(0, errorSounds)
     }
 
+    /** The connection goes in the middle of the words and stays away: the player doesn't wait for the rest for ever. */
+    @Test
+    fun theConnectionGoesWhileTheClosingWordsAreSpoken() = test {
+        turn.timings.llmGiveUp = 3600.0
+        audio.fakeQueue.onFinished = { turn.queueFinished() }
+        backend.llmStatuses[101] = listOf(
+            llm(101, "processing", tts = "processing", streaming = true, content = "Sleep well.", closing = true, aloud = true),
+        )
+        stopAfterAnAnswer(aloud = true)
+        wait("attached") { backend.streams[101] != null }
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/e0.mp3","duration":2}""")
+        wait("spoken") { turn.state == State.PLAYING }
+        backend.llmStatusErrors[101] = apiError(503, "{}")
+        audio.fakeQueue.waitingForChunks = true
+        turn.queueDrained()
+        assertEquals(State.DRAINING, turn.state)
+        wait("over", timeout = 300.0) { turn.state == State.DONE }
+        assertFalse(audio.fakeQueue.generatingTTS)
+        assertEquals("the words stay", "Sleep well.", turn.replyContent)
+        assertEquals(Closing.SAID, turn.closing)
+        assertEquals(0, errorSounds)
+    }
+
     /** The phone slept: the words stand on the screen then, and nothing speaks into the room. */
     @Test
     fun wordsThatComeLongAfterStopAreOnlyShown() = test {
@@ -528,6 +551,35 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         wait("its text") { turn.closing == Closing.SAID }
         assertEquals(Phase.READY, turn.phase)
         assertTrue(backend.streams.isEmpty())
+    }
+
+    /** A promised change is refused, or a piece of the sound never came: there is no entry, and it is said all the same. */
+    @Test
+    fun aWarningWithoutAnEntryIsShown() = test {
+        backend.statuses = mutableListOf(status("completed", content = "", warning = "The change could not be made."))
+        record()
+        live.hasAnswered = true
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        wait("ready") { turn.state == State.IDLE }
+        assertEquals(listOf("The change could not be made."), notices.toasts)
+        assertEquals("what is said next stands where it stood", 77, turn.threadParentId)
+        assertFalse(turn.snapshot.value.hasRecordedMessage)
+        assertEquals(0, errorSounds)
+    }
+
+    /** The usage limit has its spoken sentence, as after any recording. */
+    @Test
+    fun aRefusalWithoutAnEntryIsSaid() = test {
+        backend.statuses = mutableListOf(
+            status("completed", content = "", warning = "The limit is reached.", warningCode = "monthly_spend_limit_reached"),
+        )
+        record()
+        live.hasAnswered = true
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        wait("said") { spoken.isNotEmpty() }
+        assertEquals(listOf("The limit is reached."), notices.toasts)
     }
 
     /** Its last answer never began to sound: Stop brings that one, as a usual reply that is waited for. */

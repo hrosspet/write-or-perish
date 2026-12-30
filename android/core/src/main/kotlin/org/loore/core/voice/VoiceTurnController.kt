@@ -1471,7 +1471,9 @@ class VoiceTurnController(
             liveAnswer(status.llmNodeId, status.userNodeId, closing = false, aloud = false, sid = sid)
             return
         }
-        if (text.isEmpty() && !isAnswered) {
+        // Nor may there be any entry then: a promised change is refused, or no sound came.
+        val isUnsaved = text.isEmpty() && !isAnswered
+        if (isUnsaved && (status.warning == null || !(wasLive || isContinued))) {
             finishQuietly()
             return
         }
@@ -1479,7 +1481,7 @@ class VoiceTurnController(
         if (warning != null) {
             // Only the reply was skipped: the recording is saved as an entry. A
             // failure note alone is the server's "no text" entry (#513).
-            entrySaved(noText = text.startsWith("*Note:"))
+            if (!isUnsaved) entrySaved(noText = text.startsWith("*Note:"))
             notices.toast(warning, 8.0)
             val refusal = SpokenRefusal.fromCode(status.warningCode)
             if (ThreadLength.isRefusal(status.warningCode)) {
@@ -1641,8 +1643,8 @@ class VoiceTurnController(
         gleanAnchor = threadParentId
         if (view.text == null) textModeReplyId = null
         audio.refreshNowPlaying()
-        // No more answers: what has not begun to sound is not said any more.
-        if (status == null && state == State.AWAITING_AUDIO) finishGenerating()
+        // No more answers: only what is here already is heard to its end.
+        if (status == null && (state == State.AWAITING_AUDIO || state == State.PLAYING || state == State.DRAINING)) finishGenerating()
         if (status?.status != TaskStatus.COMPLETED) return
         toastWarnings(status.warnings)
         noteThreadLength(status.threadLength, status.threadLengthMessage)
