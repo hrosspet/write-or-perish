@@ -415,6 +415,22 @@ class TestTheClosingTurn:
         assert call_recording.saved_as(SESSION, alice.id) == {
             "closing": True, "user_node_id": new.id}
 
+    @pytest.mark.parametrize("texts, let_go", [
+        (["And then I went home."], 4), ([""], 4), ([], 4),
+        (["I was at the river."], 0)])
+    def test_a_promise_that_is_refused_is_told(
+            self, st, alice, monkeypatch, texts, let_go):  # noqa: F811
+        from backend.utils import spend
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        live_call.promise_change(reply.id)
+        _, total = _rest(alice, texts, reply, let_go=let_go)
+        live_call.link_recording(SESSION, call, None if let_go else entry.id)
+        monkeypatch.setattr(spend, "user_is_capped", lambda *a, **k: True)
+        draft = _finalize(st, alice, total, reply)
+        assert "limit" in draft.streaming_warning
+        assert "closing" not in call_recording.stop_fields(draft)
+        assert draft.llm_node_id is None
+
     def test_one_that_had_nothing_to_say(self, st, alice):  # noqa: F811
         """It is gone before the page heard of it."""
         from backend.utils.live_call_closing import ClosingReply

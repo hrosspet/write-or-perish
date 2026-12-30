@@ -404,16 +404,18 @@ def _final_reply(call, state, user, entry, session=None, marks=None,
     body, status = _reply(call, state, user, entry, False,
                           None if closing else marks, final=True,
                           promised=promised, closing=closing)
-    body, status = _as_final(state, body, status, closing, entry_id)
+    body, status = _as_final(state, body, status, closing, entry_id,
+                             promised)
     _recording_over(session, user, entry_id, body)
     return body, status
 
 
-def _as_final(state, body, status, closing, place_id):
+def _as_final(state, body, status, closing, place_id, promised):
     """The answer to Stop. A closing turn that is refused (the usage limit,
     a change that waits for approval, a thread that is too long) is left
-    out: the person is done, and what they said is saved."""
-    if not closing:
+    out: the person is done, and what they said is saved. But when Loore has
+    *promised* them a change, they are told, as of any refused reply."""
+    if not closing or promised and status != 200:
         return {**body, "closing": False}, status
     remember_closing(
         state, body.get("reply_id") if status == 200 else None, place_id)
@@ -469,7 +471,8 @@ def _stop_without_words(call, state, user, data, parent_id, session,
                     if refused is not None
                     else ({"reply_id": reply_id}, 200))
     body, status = _as_final(state, {**body, "entry_id": None}, status,
-                             closing, place.id if place is not None else None)
+                             closing, place.id if place is not None else None,
+                             promised)
     _recording_over(session, user, None, body)
     return body, status
 

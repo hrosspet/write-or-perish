@@ -2030,7 +2030,7 @@ def _reply_without_a_recording(draft, call, parent_id, promised, closing):
     reply_id, refused = start_reply(
         call, db.session.get(User, call.user_id), place, final=True,
         promised=promised, closing=closing)
-    if refused is not None and closing:
+    if refused is not None and closing and not promised:
         _close_quietly(draft, place.id)
         return
     draft.llm_node_id = reply_id
@@ -2038,7 +2038,7 @@ def _reply_without_a_recording(draft, call, parent_id, promised, closing):
     draft.streaming_warning = None if refused is None else str(
         refused[0].get("message") or refused[0].get("error"))
     db.session.commit()
-    if closing:
+    if closing and refused is None:
         _remember_closing(draft, reply_id, place.id)
 
 
@@ -2181,7 +2181,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
 
     *closing*: the reply is the closing turn of a live conversation
     (utils/live_call_closing). Where a reply would be refused it is left out
-    without a word. *unheard*: the id of the answer that the person has not
+    without a word, unless a change was promised. *unheard*: the id of the answer that the person has not
     heard: when nothing more was said, it is the reply, unless Loore has
     *promised* a change before: then that is prepared. *also_say*: the
     draft's warning beside the reply (the recording held no words).
@@ -2323,7 +2323,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             "Voice recording saved without a reply: AI usage keeps it away "
             "from AI (session_id=%s user_id=%s node=%s)",
             session_id, user_id, user_node.id)
-        if closing:
+        if closing and not promised:
             _close_quietly(draft, tip_node.id, also_say)
             return
         _skip_voice_reply(
@@ -2394,7 +2394,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             "(session_id=%s user_id=%s)",
             message, session_id, user_id,
         )
-        if closing:
+        if closing and not promised:
             _close_quietly(draft, tip_node.id, also_say)
         else:
             _skip_voice_reply(draft, user_node, message)

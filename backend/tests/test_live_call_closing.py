@@ -144,6 +144,24 @@ class TestWhichReply:
         fields = call_recording.stop_fields(draft)
         assert fields["closing"] is True and "llm_node_id" not in fields
 
+    @pytest.mark.parametrize("text", ["", "Good. I'm glad."])
+    def test_a_promise_that_is_refused_is_told(
+            self, call_app, alice, later, monkeypatch, text):  # noqa: F811
+        """Loore has said that it prepares a change: they learn that it
+        doesn't, as after any recording."""
+        from backend.utils import spend
+        draft = _running(alice)
+        started, _, reply = _answered(call_app, alice, session=SESSION)
+        monkeypatch.setattr(spend, "user_is_capped", lambda *a, **k: True)
+        status, body = _stop(call_app, alice, started, text, promised=True,
+                             parent_id=reply.id, session=SESSION)
+        assert status == 402 and body["closing"] is False
+        assert body["error"] == "monthly_spend_limit_reached"
+        assert body["message"] and body["reply_id"] is None
+        assert (body["entry_id"] is not None) is bool(text)
+        assert draft.streaming_warning == body["message"]
+        assert "closing" not in call_recording.stop_fields(draft)
+
     def test_nothing_to_do_ends_the_recording(
             self, call_app, alice, later):  # noqa: F811
         draft = _running(alice)
