@@ -72,7 +72,7 @@ let phases;
 let now;
 
 const flush = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); }); // eslint-disable-line no-await-in-loop
-const recording = async (options = {}) => {
+const page = (options = {}) => {
   hook = renderHook(() => {
     const session = useVoiceSession({
       apiEndpoint: '/voice', aiUsage: 'chat', live: true, ...given, ...options,
@@ -80,6 +80,9 @@ const recording = async (options = {}) => {
     phases.push(session.phase);
     return session;
   });
+};
+const recording = async (options) => {
+  page(options);
   act(() => hook.result.current.handleStart());
   await flush();
 };
@@ -331,13 +334,13 @@ test('live gave way before Stop: the server is told that Loore has to answer', a
 });
 
 test('a recording that is gone on with after a reload: the same', async () => {
-  await recording();
+  page();
   act(() => session().handleResumeSession({
     sessionId: 's1', draftId: 5, chunkCount: 4, parentId: 12, mimeType: 'audio/webm',
   }));
   act(() => session().handleStop());
-  expect(mockStreaming.stopStreaming).toHaveBeenCalledWith(
-    expect.objectContaining({ gave_way: true }));
+  expect(mockSession).toBe(null);
+  expect(mockStreaming.stopStreaming).toHaveBeenCalledWith({ parent_id: 12, gave_way: true });
 });
 
 test('the second tap of a double tap on Stop is no Record', async () => {
