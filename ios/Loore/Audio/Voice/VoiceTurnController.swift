@@ -945,7 +945,7 @@ final class VoiceTurnController {
             // What was said since the last answer is in the recording, which belongs
             // under that answer.
             threadParentId = outcome.parentId
-            recorder.goOn()
+            recorder.goOn(isEnding: why == .finalize)
             guard why != .finalize else {
                 // Also when nobody pressed Stop: three minutes without a word.
                 if state == .recording { beginStopping() }

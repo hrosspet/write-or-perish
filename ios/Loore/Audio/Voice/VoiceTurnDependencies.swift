@@ -124,7 +124,8 @@ protocol VoiceRecording: AnyObject {
     /// Stop was pressed, and the conversation hasn't said yet how it goes on.
     var isStoppedAlong: Bool { get }
     /// The live conversation ended, and the recording goes on as any other.
-    func goOn()
+    /// `isEnding`: only to its Stop, which follows at once.
+    func goOn(isEnding: Bool)
     /// It ended in the thread: nothing is finalized.
     func over()
     func mute(_ on: Bool)
@@ -142,7 +143,7 @@ extension VoiceRecording {
     var along: CallAlong? { nil }
     var ranAlong: Bool { false }
     var isStoppedAlong: Bool { false }
-    func goOn() {}
+    func goOn(isEnding: Bool) {}
     func over() { cancel() }
     func mute(_ on: Bool) {}
     func flush() {}

@@ -219,7 +219,7 @@ final class FakeRecorder: VoiceRecording {
         microphone = source
     }
     private var microphone: PCMSource?
-    func goOn() { calls.append("goOn"); isStoppedAlong = false }
+    func goOn(isEnding: Bool) { calls.append("goOn"); isStoppedAlong = false }
     func over() {
         calls.append("over")
         running = nil

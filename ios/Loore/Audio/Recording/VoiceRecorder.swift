@@ -435,12 +435,12 @@ final class VoiceRecorder: VoiceRecording {
     func flush() { writer?.flush() }
 
     /// The live conversation ended, the recording goes on as any other does.
-    func goOn() {
+    func goOn(isEnding: Bool = false) {
         guard live != nil else { return }
         live = .alone
         (unsaid, unsaidBefore) = (unsaid + unsaidBefore, 0)
-        // Paused: said at Resume. After Stop: with what else is missing (`sayEnd`).
-        guard source != nil, gate.isOpen else { return }
+        // Paused: said at Resume. At Stop: with what else is missing (`sayEnd`).
+        guard !isEnding, source != nil, gate.isOpen else { return }
         needEncoder()
         sayGap(.goesOn)
     }

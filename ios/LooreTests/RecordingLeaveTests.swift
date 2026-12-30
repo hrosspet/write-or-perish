@@ -700,11 +700,25 @@ final class RecordingAlongTests: XCTestCase {
         recorder.breakEncoder()
         await wait("a new encoder's sound") { recorder.elapsed >= 3 }
         _ = await known(along.stop())
-        recorder.goOn()
+        recorder.goOn(isEnding: true)
         XCTAssertTrue(said.all.isEmpty)
         _ = await recorder.stop()
         XCTAssertEqual(said.all.map(\.place), [.within])
         XCTAssertEqual(said.all.first?.seconds ?? 0, 2, accuracy: 0.6)
+    }
+
+    /// The same before the server has answered the start: the microphone is still on then.
+    func testAGapInARecordingThatStopEndsBeforeTheConversationBegan() async throws {
+        let recorder = recorder()
+        _ = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("2 s") { recorder.elapsed >= 2 }
+        recorder.breakEncoder()
+        await wait("a new encoder's sound") { recorder.elapsed >= 3 }
+        recorder.goOn(isEnding: true)
+        XCTAssertTrue(said.all.isEmpty)
+        _ = await recorder.stop()
+        XCTAssertEqual(said.all.map(\.place), [.within])
     }
 
     /// Mute is pressed before anybody hears of the failure.
