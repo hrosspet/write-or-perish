@@ -85,6 +85,8 @@ final class CallSimulation {
         var outcomes: [CallOutcome]
         /// After the live time was used up: turns that went on with the last answer.
         var again: Int
+        /// The lines for the recording's log.
+        var notes: [String]
     }
 
     private static let rate = Double(CallVoice.rate)
@@ -882,6 +884,9 @@ final class CallSimulation {
                 }
             })
 
+        // Only on the phones: the recording's log. Numbers, never what was said.
+        var notes: [String] = []
+        session.onNote = { notes.append($0) }
         session.begin(with: [], isAnswered: false)
 
         if options.mutes, !options.conversation, options.lively == nil, chance(0.3) {
@@ -990,6 +995,7 @@ final class CallSimulation {
         let order = entries.flatMap { Self.numbers(in: $0.text) }
         if zip(order, order.dropFirst()).contains(where: { $0 > $1 }) { problems.append("ORDER \(order)") }
         if isStillOn { problems.append("MICROPHONE ON") }
+        if notes.contains(where: { !Self.numbers(in: $0).isEmpty }) { problems.append("SAID IN THE LOG") }
         if socketsLeft > 0 { problems.append("SOCKET OPEN") }
         if requests.count != requestsThen { problems.append("REQUESTS GO ON") }
         if requestsDuring > 45 + 14 * exchanges.count { problems.append("REQUESTS \(requestsDuring)") }
@@ -1012,6 +1018,6 @@ final class CallSimulation {
             }
         }
         return Result(problems: problems, log: log, waits: waits, turns: exchanges.count, dropped: dropped,
-                      outcomes: outcomes, again: again)
+                      outcomes: outcomes, again: again, notes: notes)
     }
 }

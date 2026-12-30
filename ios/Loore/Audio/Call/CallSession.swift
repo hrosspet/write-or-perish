@@ -205,6 +205,7 @@ final class CallSession {
             getSecret: { [weak self] in self?.getSecret($0) },
             openSocket: { server.network.socket(url: $0.url, secret: $0.value) },
             dispatch: { [weak self] in self?.transcribed($0) })
+        transcriber.onDelay = { [weak self] in self?.notes.wordsAfter($0) }
         ticking = time.every(Self.tickMs) { [weak self] in self?.tick() }
         show()
         starting.then { [weak self] started in
@@ -220,8 +221,11 @@ final class CallSession {
 
     private func transcribed(_ event: CallEvent) {
         switch event {
-        case .offline: isOffline = true
+        case .offline(let starting):
+            isOffline = true
+            if !starting { notes.broke(time.now) }
         case .online:
+            notes.isBack(time.now)
             guard isOffline else { return }
             isOffline = false
         default: break
@@ -268,6 +272,7 @@ final class CallSession {
     private func show(_ view: CallPicture? = nil) {
         let view = view ?? engine.view()
         if view == shown { return }
+        if view.state != shown?.state { onNote?("the screen says \(view.state.rawValue)") }
         shown = view
         onView(view)
     }
@@ -298,7 +303,9 @@ final class CallSession {
             noteLevels("Loore is as loud as before")
             player.louder()
         case .silence: player.silence()
-        case .stop(let replyId, let heard, let ended): server.stopReply(replyId, heard: heard, ended: ended)
+        case .stop(let replyId, let heard, let ended):
+            onNote?(heard == 0 && !ended ? "an answer was dropped before it was heard" : "an answer was stopped after \(heard) characters")
+            server.stopReply(replyId, heard: heard, ended: ended)
         case .deaf:
             isSayingItsLast = true
             stopHearing()
@@ -324,6 +331,12 @@ final class CallSession {
 
     private func takeTurn(_ turn: CallTurn) {
         let key = turn.key
+        let number = key.split(separator: "-").last.map(String.init) ?? ""
+        let sentAt = time.now
+        var tries = 1
+        func took() -> String { "\(Int(time.now - sentAt)) ms" + (tries > 1 ? ", at try \(tries)" : "") }
+        onNote?("turn \(number) goes out \(Int(sentAt - turn.pausedAt)) ms after the last sound"
+                + (turn.missing ? ", its words come from the recording" : "") + (turn.final != nil ? ", for Stop" : ""))
         if turn.final != nil { finalKey = key }
         timing.start(key, pausedAt: turn.pausedAt)
         // Taken now: the call may end meanwhile and let go of the sound.
@@ -345,13 +358,21 @@ final class CallSession {
         starting.then { started in
             guard let started = started.start else { return } // the recording goes on
             body["call_id"] = .string(started.callId)
-            self.server.sendTurn(body, onTrouble: { self.dispatch(.trouble(key: key)) }, isTaken: {
+            self.server.sendTurn(body, onTrouble: {
+                self.onNote?("turn \(number): no answer after \(took())")
+                tries += 1
+                self.dispatch(.trouble(key: key))
+            }, isTaken: {
                 // Its words went with Stop's turn, or are the recording's now.
                 self.isOver || (self.finalKey != nil && self.finalKey != key)
             }, { answer in
+                self.onNote?("turn \(number) \(answer.refused ? "refused" : "taken") after \(took())")
                 if turn.missing, !answer.refused, let entryId = answer.entryId {
                     self.dispatch(.taken(key: key))
-                    self.fromRecording(turn, started.callId, entryId, file) { self.turnAnswered(key, $0) }
+                    self.fromRecording(turn, started.callId, entryId, file) {
+                        self.onNote?("turn \(number): \($0.refused ? "no words" : "the words") from the recording after \(took())")
+                        self.turnAnswered(key, $0)
+                    }
                 } else {
                     self.turnAnswered(key, answer)
                 }
@@ -448,7 +469,8 @@ final class CallSession {
     // MARK: The microphone
 
     /// For the recording's log: numbers only.
-    var onNote: ((String) -> Void)?
+    var onNote: ((String) -> Void)? { didSet { notes.onNote = onNote } }
+    private var notes = CallNotes()
 
     private func noteLevels(_ what: String) {
         func dB(_ x: Double?) -> String { x.map { String(Int($0.rounded())) } ?? "unknown" }
@@ -518,6 +540,7 @@ final class CallSession {
     private func tick() {
         if isOver { return }
         transcriber.tick()
+        notes.unsent(transcriber.unsent)
         dispatch(.tick(dip: detector.dip))
     }
 

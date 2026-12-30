@@ -549,8 +549,10 @@ Account → Voice → "Sound while Loore thinks" on Soft.
       the phone's mic; the transcript has both parts.
 
 **Recording logs.** Each recording writes a plain-text log on the phone (route
-changes, interruptions, microphone restarts, chunks, input level once a second; no
-audio or words). Copy them from a build installed from Xcode, with the iPhone
+changes, interruptions, microphone restarts, chunks, input level once a second; of a
+live conversation also how long each turn waited for the server, when the transcription
+broke, what the screen said in a word, and why the sound was closed; no audio or
+words). Copy them from a build installed from Xcode, with the iPhone
 connected (`xcrun devicectl list devices` gives the device id; the bundle id is
 yours from `Signing.local.xcconfig`):
 

@@ -722,7 +722,7 @@ extension AudioCenter: VoiceAudio {
     }
 
     func activateForReply() {
-        call.giveSound()
+        call.giveSound(for: "the reply")
         session.activateForPlayback()
     }
 
@@ -733,13 +733,13 @@ extension AudioCenter: VoiceAudio {
     }
 
     func switchToPlayback() {
-        call.giveSound()
+        call.giveSound(for: "the recording is over")
         session.switchToPlaybackAfterRecording()
     }
 
     func deactivate() {
         guard !player.isPlaying else { return }
-        call.giveSound()
+        call.giveSound(for: "nothing is recorded or played")
         session.deactivate()
     }
 
@@ -761,7 +761,7 @@ extension AudioCenter: VoiceAudio {
 
     private func saying(_ say: (RefusalVoice) async -> Void) async {
         // Recording's session stays as it is (it plays too); otherwise playback.
-        call.giveSound()
+        call.giveSound(for: "a spoken sentence")
         session.activateForPlayback()
         // The clip may have to be fetched before anything plays: a locked phone
         // keeps the app running for that (as for a draft's save, #651).

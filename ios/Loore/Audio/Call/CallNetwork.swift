@@ -77,6 +77,12 @@ protocol CallSocket: AnyObject {
     var onClose: (() -> Void)? { get set }
     func send(_ message: String)
     func close()
+    /// Characters that `send` was given and that have not left the phone yet, for the log.
+    var unsent: Int { get }
+}
+
+extension CallSocket {
+    var unsent: Int { 0 }
 }
 
 /// What a call needs of the network: Loore's server and the transcription.
