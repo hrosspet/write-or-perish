@@ -10,13 +10,15 @@ write the same in their own entries (Peter, 2026-12-29).
 ``Node.get_content`` leaves them out (``visible``), so everything that shows,
 searches, quotes, shares or sends an entry has the text without them.
 ``Node.get_raw_content`` is for the four places that need them: the edit
-window (its own field, ``raw_content``), the model that reads the thread, the
-voice, and the person's own download.
+window (its own field, ``raw_content``), the model that reads the thread (in
+the form of ``for_model``), the voice, and the person's own download.
 
 **What counts as a mark** in a stored text: a complete pair with the code of a
-language, ``<lang cs>…</lang>`` or ``<lang pt-BR>…</lang>``, also one inside
+known language and at most one script or region, ``<lang cs>…</lang>``,
+``<lang pt-BR>…</lang>`` or ``<lang zh-Hant>…</lang>``, also one inside
 another; not in code (a fenced block or backticks on one line). Anything else
-is ordinary text and is shown.
+is ordinary text and is shown: a mark that could hold words would tell the
+model something that no reader sees.
 
 **What a model writes** goes through ``MarkReader`` first, while it streams.
 A model also forgets to close a mark or writes a wrong one (``<lang="cs">``,
@@ -92,9 +94,11 @@ _WITHOUT_ITS_END = re.compile(
 # more signs than a mark has, or at one that a mark doesn't have.
 _UNFINISHED = (r"<(/?)lang(?![A-Za-z])"
                r"(?=[^<>\n`]{0,60}[<>\n`]|[^<>\n`]{61})" + _ITS_LANGUAGE)
-# The only two forms that count in a stored text.
+# The only two forms that count in a stored text. Nothing in them but a code:
+# nobody is shown them, and a model reads them.
 _RIGHT = re.compile(
-    r"</lang>|<lang +[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*>", re.IGNORECASE)
+    r"</lang>|<lang +(?:" + "|".join(sorted(_LANGUAGES)) + r")(?:[-_](?:"
+    r"hans|hant|latn|cyrl|arab|[a-z]{2}|[0-9]{3}))?>", re.IGNORECASE)
 _CLOSING = re.compile("</lang>", re.IGNORECASE)
 # "cs", "pt-BR"; of "es-419" and the like the language only.
 _CODE = re.compile(
@@ -332,6 +336,19 @@ def visible(text):
     if not text or "</" not in text:
         return text
     return "".join(piece for piece, _code in _pieces(text))
+
+
+def for_model(text):
+    """A stored text for a model that reads it: with the marks that a voice
+    would heed, each in the one form ``MarkReader`` writes. Those around
+    nothing, or around one another, are gone. So the model reads nothing
+    but languages beyond what people see, whoever wrote the text. What a
+    model wrote is stored in this form already."""
+    if not text or "</" not in text:
+        return text
+    pieces = _pieces(text)
+    shown, out = "".join(piece for piece, _code in pieces), _written(pieces)
+    return out if visible(out) == shown else shown
 
 
 def without_any(text):

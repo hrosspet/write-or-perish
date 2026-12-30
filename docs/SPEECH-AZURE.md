@@ -127,11 +127,11 @@ Whoever writes a text knows which language its words are in, also those of a sho
 **The marks stay in the stored text, and nobody is shown one.** `Node.get_content()` leaves them out, so the thread, the log, previews, public pages, search, embeddings, quotes, shares, titles, profiles and the clients' stream have the text without them. `Node.get_raw_content()` has them, for four places:
 
 - **the edit window**: `raw_content` in the opened entry's answer (`GET /nodes/<id>`), only for who may edit it, null without marks. Web, iPhone and Android open their form on it;
-- **the model that reads the thread**: entries and replies as they are stored, so the same bytes on every turn (the prompt cache);
+- **the model that reads the thread** (`Node.get_content_for_model()`): with the marks a voice would heed, each in one form, and none around nothing. The same bytes on every turn (the prompt cache);
 - **the voice**, when it is Microsoft's. Another engine gets the text without marks;
 - **the person's own download**, in their entries and replies. The exports that go to a model have none.
 
-**What counts:** a complete pair with the code of a language (`<lang cs>…</lang>`, `<lang pt-BR>…</lang>`), also one inside another. Everything else is ordinary text and is shown, and so is everything in code: a fenced block, or backticks on one line. The profile, artifacts and saved references are shown as they are.
+**What counts:** a complete pair with the code of a known language and at most one script or region (`<lang cs>…</lang>`, `<lang pt-BR>…</lang>`, `<lang zh-Hant>…</lang>`), also one inside another. Readers don't see a mark and a model does, so it has no room for words: somebody could otherwise write to the model of whoever answers their public entry. This rule is on the server only; the web and the phones never look for marks. Everything else is ordinary text and is shown, and so is everything in code: a fenced block, or backticks on one line. The profile, artifacts and saved references are shown as they are.
 
 **What a model writes** goes through a filter first, whatever the voice (`MarkReader` in `ReplyStream`, `of_answer` for the finished answer). A mark that the stream cuts in two is held back until it is whole. Right marks are stored in the one form above, `<lang="cs">` too. Unlike a person's, the others go (never closed, without a language) and their words stay. One whose own ">" was forgotten counts as if it were there: `<lang cs Někde…</lang>`. That is certain at the first sign a mark doesn't have, after 60 signs, or when a word stands behind the language. What a model gives its tools, and Glean's answers, get none at all.
 

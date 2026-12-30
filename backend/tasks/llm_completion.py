@@ -4581,7 +4581,7 @@ def render_system_message(system_node, user_id, usage=None, patterns=(),
     author = system_node.user.username if system_node.user else "Unknown"
     time_prefix = local_stamp(
         system_node.updated_at or system_node.created_at, user_tz)
-    text = f"{time_prefix} author {author}: {system_node.get_raw_content()}"
+    text = f"{time_prefix} author {author}: {system_node.get_content_for_model()}"
     if node_is_users(system_node, user_id):
         values = _hold_document_markers(
             _own_system_values(text, system_node, user_id, usage), user_id)
@@ -6722,9 +6722,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         })
                         continue
 
-                    # With its language marks, as it is stored: byte for
-                    # byte the same on every turn (the cached prefix).
-                    node_content = node.get_raw_content()
+                    # With its language marks: byte for byte the same on
+                    # every turn (the cached prefix).
+                    node_content = node.get_content_for_model()
                     sent_node_ids.add(node.id)
                     # This reply's update_artifact calls, replayed after its
                     # text as tool calls with the system's answers (#604).
