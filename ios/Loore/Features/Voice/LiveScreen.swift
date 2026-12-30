@@ -32,7 +32,7 @@ struct LiveScreen: View {
             let soundHeight: CGFloat = isLow ? 124 : EcgView.box.height
             if verticalSize == .compact {
                 HStack(spacing: 40) {
-                    LiveRoom(alignment: .center, showsEnd: hasWords) { said(state) }
+                    LiveRoom(alignment: .center, showsEnd: hasWords || explains(state)) { said(state) }
                     VStack(spacing: 0) {
                         sound(state, soundHeight)
                         LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
@@ -41,7 +41,7 @@ struct LiveScreen: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    LiveRoom(alignment: .bottom, showsEnd: hasWords) { said(state) }
+                    LiveRoom(alignment: .bottom, showsEnd: hasWords || explains(state)) { said(state) }
                     sound(state, soundHeight)
                     LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -54,6 +54,11 @@ struct LiveScreen: View {
     }
 
     private var hasWords: Bool { call.picture?.words?.isEmpty == false }
+    /// Why nothing goes on stands below Loore's last sentence: with large text the room is
+    /// too small for both.
+    private func explains(_ state: LiveState) -> Bool {
+        call.isOn && (call.picture?.blocked ?? call.picture?.note) != nil || state.explanation(call.alone) != nil
+    }
 
     private func said(_ state: LiveState) -> some View {
         LiveSaid(picture: call.isOn ? call.picture : nil, state: state,
@@ -147,7 +152,7 @@ enum LiveState: String, CaseIterable {
 /// longer than the room scrolls.
 private struct LiveRoom<Content: View>: View {
     var alignment: Alignment
-    /// Of the person's own words the newest matter.
+    /// Of the person's own words the newest matter, and why nothing goes on.
     var showsEnd: Bool
     @ViewBuilder var content: () -> Content
 
