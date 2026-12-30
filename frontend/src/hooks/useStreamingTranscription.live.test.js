@@ -363,6 +363,24 @@ describe('after Stop', () => {
       } finally { jest.useRealTimers(); }
     });
 
+  test('a stop that still waits does not stop the next recording', async () => {
+    const { along, result } = await record();
+    recorders[0].silent = true;
+    act(() => { along.stop(); });
+    along.goOn({ stopped: true });
+    act(() => { result.current.stopStreaming({ parent_id: 5 }); });
+    await flush();
+    act(() => result.current.cancelStreaming());
+    await act(async () => { await result.current.startStreaming(5); });
+    expect(recorders[1].state).toBe('recording');
+    // Now the old one answers.
+    await act(async () => { recorders[0].give(); recorders[0].onstop(); });
+    await flush();
+    expect(recorders[1].state).toBe('recording');
+    expect(tracks[1].readyState).toBe('live');
+    expect(result.current.sessionState).toBe('recording');
+  });
+
   test('the page is left before anything is recorded: the microphone that is granted then is given back', async () => {
     let grant;
     const late = newTrack();

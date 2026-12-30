@@ -723,7 +723,10 @@ export function useStreamingMediaRecorder({
   // chunks would miss it, and the server would refuse it.
   const stopRecording = useCallback(() => {
     const before = stoppingRef.current;
-    const stopping = before ? before.then(stopNow) : stopNow();
+    // Not the next recording, should one have begun meanwhile.
+    const run = runRef.current;
+    const stopping = before
+      ? before.then(() => (run === runRef.current ? stopNow() : undefined)) : stopNow();
     stoppingRef.current = stopping;
     return stopping;
   }, [stopNow]);
