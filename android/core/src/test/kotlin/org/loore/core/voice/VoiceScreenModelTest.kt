@@ -155,6 +155,18 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertTrue("it plays on after Discard", player.isPlaying)
     }
 
+    /** Back on the screen before the conversation that was left has ended on the server: its rest is offered then. */
+    @Test
+    fun whatALiveConversationLeftIsOfferedOnceItIsThere() = test {
+        val screen = model()
+        screen.appear()
+        screen.load()
+        assertNull(screen.screen.value.interrupted)
+        checks.drafts = listOf(InterruptedDraft(id = 4, sessionId = "left", chunkCount = 2, streamingMimeType = "audio/mp4"))
+        voice.onInterruptedLeft!!()
+        assertTrue(eventually { screen.screen.value.interrupted?.sessionId == "left" })
+    }
+
     @Test
     fun continueRecordingAsksForTheMicrophoneBeforeTheClaim() = test {
         val draft = InterruptedDraft(id = 3, sessionId = "old", chunkCount = 4, streamingMimeType = "audio/mp4")

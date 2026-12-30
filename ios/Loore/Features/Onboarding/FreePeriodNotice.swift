@@ -43,10 +43,10 @@ enum FreePeriodNotice {
         return freePeriod.state == "ended" ? token + ":ended" : token
     }
 
-    /// The web's `isConversationPage`: Voice and a thread.
+    /// The web's `isConversationPage`: Voice and a thread; and a call.
     static func isConversation(_ route: AppRoute?) -> Bool {
         switch route {
-        case .voice?, .thread?: return true
+        case .voice?, .call?, .thread?: return true
         default: return false
         }
     }

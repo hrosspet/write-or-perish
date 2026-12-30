@@ -20,18 +20,22 @@ data class QuotedNode(
     val username: String? = null,
     val userId: Int? = null,
     val createdAt: Instant? = null,
+    /** The person spoke over it (`interrupted`). */
+    val spokenOver: SpokenOver? = null,
 ) {
-    /** The card's text: 250 characters, then "...". */
-    val excerpt: String
-        get() {
-            val text = content ?: ""
-            return if (text.length > 250) JsText.prefix(text, 250) + "..." else text
-        }
+    /** The card's text: 250 characters, then "...". Of an answer that was spoken over, what was said. */
+    val excerpt: String get() = shortened(spokenOver?.said?.takeIf { it.isNotEmpty() } ?: content ?: "")
+
+    /** Its two parts, the rest shortened too; null when what was said fills the card already. */
+    val parts: SpokenOver? get() = spokenOver?.takeIf { it.said.length <= EXCERPT }?.let { it.copy(rest = shortened(it.rest)) }
 
     companion object {
+        private const val EXCERPT = 250
+        private fun shortened(text: String) = if (text.length > EXCERPT) JsText.prefix(text, EXCERPT) + "..." else text
+
         fun from(o: JsonObject) = QuotedNode(
             o.requireInt("id"), o.bool("deleted", false), o.string("content"), o.string("username"), o.int("user_id"),
-            o.instant("created_at"),
+            o.instant("created_at"), SpokenOver.from(o.obj("interrupted")),
         )
     }
 }

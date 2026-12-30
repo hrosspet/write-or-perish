@@ -15,13 +15,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+import org.loore.app.call.AndroidCallPhone
+import org.loore.app.call.CallSpeech
+import org.loore.app.call.MainCallTime
 import org.loore.app.state.AppContainer
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.DictationController
@@ -30,8 +36,11 @@ import org.loore.core.audio.RecordedChunk
 import org.loore.core.audio.ThinkingCueLevel
 import org.loore.core.audio.VoiceActivityState
 import org.loore.core.audio.VoiceRecorder
+import org.loore.core.call.CallController
+import org.loore.core.call.LiveCallNetwork
 import org.loore.core.nav.AppRoute
 import org.loore.core.voice.LiveVoiceBackend
+import org.loore.core.voice.LiveWord
 import org.loore.core.voice.LocalNotice
 import org.loore.core.voice.LockScreenGlean
 import org.loore.core.voice.RefusalVoice
@@ -117,6 +126,65 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     val hasVoice: Boolean get() = controller != null
 
+    private val callTime = MainCallTime()
+
+    /** The live conversation of the Voice recordings (`docs/LIVE-CALL.md`, "Android"), made with the first of them. */
+    val call: CallController by lazy {
+        // Debug builds only (`LaunchOptions` reads nothing in the others).
+        val debugFolder = container.options.callSound?.let { File(File(this.context.filesDir, "debug-audio"), it) }
+        hasCall = true
+        CallController(
+            callTime, AndroidCallPhone(this.context, callTime, container.uploads.log, debugFolder),
+            makeNetwork = { LiveCallNetwork(container.api, ::phoneLanguages, CallSpeech::samples, callTime::onThread) },
+            makeMicrophone = ::ordinaryMicrophone,
+            // A recording that a debug build reads from a file is today's.
+            isAllowed = { app.capabilities.liveCall && debugAudioFile == null },
+            report = ::reportCallTiming,
+            note = container.uploads.log::note,
+        ).also {
+            it.willStart = ::makeRoomForCall
+            it.onFinished = ::callFinished
+        }
+    }
+    private var hasCall = false
+
+    /** The conversation is left, and its last words are still on their way: the service stays until they are out. */
+    private var isSaving = false
+    private val isStillSaving: Boolean get() = (hasCall && call.isFinishing) || container.uploads.unopened.isSaving
+
+    private fun phoneLanguages(): List<String> =
+        android.os.LocaleList.getDefault().let { list -> List(list.size()) { list[it].toLanguageTag() } }
+
+    /** The live conversation begins: what plays stops. */
+    private fun makeRoomForCall() {
+        // An entry whose sound is still loading would begin in the middle of it.
+        listen.stopLoading()
+        player.rest()
+        sounds.stopCue()
+        refusalVoice.stop()
+        stopFirstQuestion()
+    }
+
+    /** The last words of the conversations that were left are out. */
+    private fun callFinished() {
+        if (!isSaving || isStillSaving) return
+        isSaving = false
+        if (controller?.isActive != true && activeDictation == null) AudioService.stop(context)
+    }
+
+    /** The times of a turn, with the difference between the two clocks (the web's `voiceTiming`). */
+    private fun reportCallTiming(replyId: Int, marks: Map<String, Double>) {
+        scope.launch {
+            val best = (1..3).map {
+                val asked = System.currentTimeMillis().toDouble()
+                val server = runCatching { backend.timingClock() }.getOrNull() ?: return@launch
+                val answered = System.currentTimeMillis().toDouble()
+                (answered - asked) to (server * 1000 - (asked + answered) / 2)
+            }.minBy { it.first }
+            backend.postTiming(replyId, marks, best.second, best.first)
+        }
+    }
+
     /** Listen-aloud outside Voice: nodes, profiles and saved references in the shared queue (§3.20). */
     val listen = org.loore.core.audio.ListenAloud(
         api = { container.api },
@@ -150,7 +218,11 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     init {
         AudioService.bindPlayer(this.context, engine.player)
+        player.mayPlay = { !hasCall || !call.hasMicrophone }
         container.uploads.release = { backend.release(it) }
+        container.uploads.unopened.onIdle = ::callFinished
+        container.uploads.unopened.onOffered = { controller?.onInterruptedLeft?.invoke() }
+        container.uploads.unopened.onRefused = { toast(it, 8.0) }
         player.onDrained = { if (player.source == ChunkQueue.Source.Voice) controller?.queueDrained() }
         player.onStartedPlaying = { if (player.source == ChunkQueue.Source.Voice) controller?.queueStartedPlaying() }
         player.onFinished = {
@@ -206,8 +278,17 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     val debugAudioFile: File?
         get() = container.options.audioFile?.let { File(File(context.filesDir, "debug-audio"), it) }?.takeIf { it.exists() }
 
+    /** A debug build whose sound comes from files needs no microphone. */
+    val usesDebugSound: Boolean get() = debugAudioFile != null || container.options.callSound != null
+
     private fun makeSource(): org.loore.core.audio.PcmSource {
+        // Both hear the same: the live conversation and the recording that runs along.
+        if (hasCall) call.microphone()?.let { return it }
         debugAudioFile?.let { return WavFileSource(it) }
+        return ordinaryMicrophone()
+    }
+
+    private fun ordinaryMicrophone(): org.loore.core.audio.PcmSource {
         val r = route ?: routing.beginRecording().also { route = it }
         return MicrophoneSource(r.source, r.preferredInput)
     }
@@ -227,6 +308,12 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         v.userGleans = { app.capabilities.gleanEnabled }
         v.appIsActive = { Alerts.appInFront }
         v.onGleaningReady = { id -> app.open(AppRoute.Thread(id)) }
+        v.live = call
+        v.onLeftUnopened = container.uploads.unopened::keep
+        scope.launch {
+            // Not with every word that is said.
+            call.state.map { listOf(it.phase, it.picture?.state, it.isLast, it.isMuted, it.held) }.distinctUntilChanged().collect { refreshNotification() }
+        }
         scope.launch {
             v.snapshot.collect {
                 refreshNotification(it)
@@ -253,6 +340,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     fun appBecameActive() {
         Alerts.appInFront = true
         idleStop?.cancel()
+        if (hasCall) call.appBecameActive()
         controller?.appDidBecomeActive()
     }
 
@@ -264,11 +352,16 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     fun setVoiceScreenVisible(visible: Boolean) {
         _voiceScreenVisible.value = visible
+        if (visible) container.uploads.unopened.sendAll()
     }
 
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
     fun signedOut() {
-        controller?.tearDown()
+        if (controller?.signedOut() == true) scope.launch {
+            // The end of the sign-in clears the messages: after that.
+            yield()
+            toast(VoiceTurnController.SAID_WHILE_SIGNED_OUT_MESSAGE, 8.0)
+        }
         activeDictation?.signedOut()
         dictationCopies(context).deleteRecursively()
         listen.reset()
@@ -321,17 +414,30 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
                 s.isPaused -> VoiceActivityState.Phase.PAUSED
                 else -> VoiceActivityState.Phase.RECORDING
             }
-            VoiceTurnController.State.STOPPING -> VoiceActivityState.Phase.SENDING
+            VoiceTurnController.State.STOPPING ->
+                if (hasCall && call.isSayingLast) VoiceActivityState.Phase.RECORDING else VoiceActivityState.Phase.SENDING
             VoiceTurnController.State.TRANSCRIBING, VoiceTurnController.State.AWAITING_AUDIO -> VoiceActivityState.Phase.THINKING
             VoiceTurnController.State.DRAINING -> if (s.awaitingNextNode) VoiceActivityState.Phase.THINKING else VoiceActivityState.Phase.REPLYING
             VoiceTurnController.State.PLAYING -> VoiceActivityState.Phase.REPLYING
             VoiceTurnController.State.DONE -> VoiceActivityState.Phase.FINISHED
         }
         val ready = phase in setOf(VoiceActivityState.Phase.READY, VoiceActivityState.Phase.REPLYING, VoiceActivityState.Phase.FINISHED)
+        val live = liveActivity(s)
         return VoiceActivityState(
-            phase, elapsed = s.elapsed.toInt(), clockRunning = phase == VoiceActivityState.Phase.RECORDING,
+            phase, elapsed = s.elapsed.toInt(),
+            // A conversation has no length to watch.
+            clockRunning = phase == VoiceActivityState.Phase.RECORDING && !s.isLive && live?.isMuted != true,
             glean = if (ready) glean else null, gleaned = ready && s.gleaningDone && phase == VoiceActivityState.Phase.READY,
-            approvalWaiting = ready && s.approvalWaiting,
+            approvalWaiting = ready && s.approvalWaiting, live = live,
+        )
+    }
+
+    /** While it records, on an account that speaks live: the screen's word. */
+    private fun liveActivity(s: VoiceTurnController.Snapshot): VoiceActivityState.Live? {
+        if (s.phase != VoiceTurnController.Phase.RECORDING || !(s.isLive || s.alone != null)) return null
+        val now = call.state.value
+        return VoiceActivityState.Live(
+            LiveWord.of(s, now).text, isMuted = now.isMuted, isHeld = now.isOn && now.held != null, isLast = now.isLast,
         )
     }
 
@@ -346,6 +452,8 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             notices.reset()
             return
         }
+        // The conversation is over; only its last words keep the service.
+        if (isSaving) return
         val a = activityState(s)
         val actions = a.buttons.map {
             when (it) {
@@ -354,6 +462,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
                 VoiceActivityState.Button.STOP -> VoiceAction.STOP
                 VoiceActivityState.Button.RECORD -> VoiceAction.RECORD
                 VoiceActivityState.Button.GLEAN -> VoiceAction.GLEAN
+                VoiceActivityState.Button.MUTE -> VoiceAction.MUTE
+                VoiceActivityState.Button.UNMUTE -> VoiceAction.UNMUTE
+                VoiceActivityState.Button.CONTINUE -> VoiceAction.CONTINUE
             }
         }
         val since = if (a.clockRunning) {
@@ -375,6 +486,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             VoiceAction.STOP -> v.stop()
             VoiceAction.RECORD -> recordFromLockScreen(v)
             VoiceAction.GLEAN -> gleanFromLockScreen(v)
+            VoiceAction.MUTE -> v.mute(true)
+            VoiceAction.UNMUTE -> v.mute(false)
+            VoiceAction.CONTINUE -> call.goOn()
         }
     }
 
@@ -457,6 +571,17 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         container.uploads.log.begin("record tap")
         route = if (debugAudioFile != null) null else routing.beginRecording()
         container.uploads.log.note("route: " + (route?.describe ?: "debug audio file"))
+        startVoiceService()
+    }
+
+    override fun activateForLive() {
+        container.uploads.log.begin("record tap, live")
+        container.uploads.unopened.pressed()
+        startVoiceService()
+    }
+
+    private fun startVoiceService() {
+        isSaving = false
         if (!AudioService.running) {
             AudioService.start(context, VoiceNotice("Starting…", "Loore · Voice"))
         }
@@ -465,6 +590,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     override fun activateForReply() = Unit
 
     override fun reactivate() {
+        if (hasCall && call.hasMicrophone) return call.takeBack()
         if (route == null && debugAudioFile == null) route = routing.beginRecording()
     }
 
@@ -503,9 +629,11 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     override fun voiceConversationEnded() {
         routing.endRecording()
         route = null
-        AudioService.stop(context)
         notices.reset()
         clockBase = null
+        // Without its notification Android lets the app sleep as soon as another one is in front.
+        isSaving = isStillSaving && AudioService.running
+        if (isSaving) AudioService.show(context, VoiceNotice("Saving", "Loore · Voice")) else AudioService.stop(context)
     }
 
     override fun announcementQueued(nodeId: Int, url: String) {

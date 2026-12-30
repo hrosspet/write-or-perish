@@ -18,13 +18,25 @@ data class VoiceActivityState(
     val gleanAccepted: Boolean = false,
     /** A change waits for approval: no Record button; the line says so. */
     val approvalWaiting: Boolean = false,
+    /** An account that speaks live records (docs/LIVE-CALL.md). */
+    val live: Live? = null,
 ) {
+    /**
+     * What happens, in a word (`LiveWord`), and what its buttons depend on.
+     * None of the words that are said: everybody sees a locked phone.
+     */
+    data class Live(
+        val word: String, val isMuted: Boolean = false, val isHeld: Boolean = false,
+        /** Loore says its last answer: the microphone is off, and Stop ends the answer. */
+        val isLast: Boolean = false,
+    )
+
     enum class Phase { READY, STARTING, RECORDING, PAUSED, INTERRUPTED, SENDING, THINKING, REPLYING, FINISHED, GLEANING }
 
     /** `ready`: Glean can run; `waiting`: dimmed while the reply comes. */
     enum class GleanButton { READY, WAITING }
 
-    enum class Button { PAUSE, RESUME, STOP, RECORD, GLEAN }
+    enum class Button { PAUSE, RESUME, STOP, RECORD, GLEAN, MUTE, UNMUTE, CONTINUE }
 
     companion object {
         const val APPROVAL_WAITING_LINE = "Approve or reject the change in Loore"
@@ -33,7 +45,7 @@ data class VoiceActivityState(
     }
 
     val title: String
-        get() = when (phase) {
+        get() = live?.word ?: when (phase) {
             Phase.READY -> if (gleaned) "Gleaning ready" else "Voice"
             Phase.STARTING -> "Starting…"
             Phase.RECORDING -> "Recording"
@@ -51,7 +63,7 @@ data class VoiceActivityState(
         get() {
             if (approvalWaiting && phase in setOf(Phase.READY, Phase.REPLYING, Phase.FINISHED)) return APPROVAL_WAITING_LINE
             return when (phase) {
-                Phase.RECORDING -> null
+                Phase.RECORDING -> if (live == null || clockRunning) null else "Loore · Voice"
                 Phase.PAUSED -> clock(elapsed)
                 Phase.INTERRUPTED -> "${clock(elapsed)} · a call or another app took the microphone"
                 Phase.READY -> if (gleaned) "Open Loore to read it" else "Loore · Voice"
@@ -66,8 +78,18 @@ data class VoiceActivityState(
     /** The buttons, as the widget shows them. */
     val buttons: List<Button>
         get() = when (phase) {
-            Phase.RECORDING -> listOf(Button.PAUSE, Button.STOP)
-            Phase.PAUSED, Phase.INTERRUPTED -> listOf(Button.RESUME, Button.STOP)
+            Phase.RECORDING -> listOfNotNull(
+                when {
+                    live == null -> Button.PAUSE
+                    live.isHeld -> Button.CONTINUE
+                    live.isLast -> null
+                    live.isMuted -> Button.UNMUTE
+                    else -> Button.MUTE
+                },
+                Button.STOP,
+            )
+            Phase.PAUSED -> listOf(if (live == null) Button.RESUME else Button.UNMUTE, Button.STOP)
+            Phase.INTERRUPTED -> listOf(Button.RESUME, Button.STOP)
             Phase.READY, Phase.REPLYING, Phase.FINISHED -> buildList {
                 if (offersRecord) add(Button.RECORD)
                 if (glean == GleanButton.READY) add(Button.GLEAN)

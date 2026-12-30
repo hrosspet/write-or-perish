@@ -193,6 +193,13 @@ class ListenAloud(
         }
     }
 
+    /** Nothing that has not begun to play yet begins any more (a live call starts). */
+    fun stopLoading() {
+        if (_loading.value == null) return
+        task?.cancel()
+        _loading.value = null
+    }
+
     private suspend fun run(target: ListenTarget, title: String, key: CacheKey, refusal: String?, onTtsGenerated: (() -> Unit)?) {
         val urls = runCatching { api().get("${target.base}/audio", read = AudioUrls::from) }.getOrNull()
         if (target is ListenTarget.Node && (urls?.hasAudioChunks == true || (urls?.originalUrl == null && urls?.ttsUrl == null))) {

@@ -192,6 +192,8 @@ sealed interface AppRoute {
             return when {
                 first == "node" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Thread(it, int("awaitLlm")) } ?: Home
                 first == "voice" && parts.size == 1 -> Voice(int("parent"), int("resume"), query("glean") == "1")
+                // The live conversation is on the Voice page (the web's `CallAddress`).
+                first == "call" && parts.size == 1 -> Voice(int("node"))
                 first == "textmode" && parts.size == 1 -> TextMode(query("glean") == "1")
                 (first == "log" || first == "feed") && parts.size == 1 -> Log
                 (first == "profile" || first == "dashboard") && parts.size == 1 -> Profile

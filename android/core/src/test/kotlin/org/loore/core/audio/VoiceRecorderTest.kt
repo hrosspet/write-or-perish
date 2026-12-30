@@ -1,8 +1,10 @@
 package org.loore.core.audio
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -11,6 +13,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.loore.core.call.CallControllerTest
+import org.loore.core.call.CallMicrophone
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executors
@@ -70,6 +74,7 @@ class VoiceRecorderTest {
     private val sources = mutableListOf<FeedSource>()
     private val encoders = mutableListOf<FrameEncoder>()
     private val sent = mutableListOf<Pair<Int, Boolean>>() // index, starts with ftyp
+    private val storeOnly = mutableListOf<String?>()
 
     private fun setup(online: Boolean = true): Pair<ChunkUploader, VoiceRecorder> {
         val uploader = ChunkUploader(root, "KEY", scope).apply { retryDelay = { 1L } }
@@ -80,6 +85,8 @@ class VoiceRecorderTest {
             val index = text.substring(text.indexOf(marker) + marker.length).takeWhile { it.isDigit() }.toInt()
             val start = text.indexOf("\r\n\r\n") + 4
             if (!online) throw java.io.IOException("offline")
+            val only = "name=\"store_only\"\r\n\r\n"
+            storeOnly += if (only in text) text.substringAfter(only).substringBefore("\r\n") else null
             sent += index to (text.substring(start + 4, start + 8) == "ftyp")
             ChunkUploader.UploadAnswer(202, "{}".toByteArray())
         }
@@ -113,6 +120,31 @@ class VoiceRecorderTest {
         uploader.onStorageFull!!.invoke("s7")
         assertEquals(listOf(ChunkUploader.STORAGE_FULL_MESSAGE), limits)
         recorder.stop()
+    }
+
+    /**
+     * A live conversation answers in the pauses: the piece ends there, the next one goes on in
+     * the same stream, and what was recorded before the conversation gave way is marked as it was.
+     */
+    @Test
+    fun aCutEndsThePieceAndTheRecordingGoesOn() = test {
+        val (_, recorder) = setup()
+        recorder.storeOnly = true
+        recorder.start("s8", "http://x/c", firstChunkIndex = 0, elapsedOffset = 0.0)
+        assertEquals("nothing before it", 0, recorder.cut())
+        sources.last().feed(0.5)
+        assertEquals("all so far is before this one", 1, recorder.cut())
+        assertEquals("nothing new", 1, recorder.cut())
+        sources.last().feed(0.5)
+        recorder.storeOnly = false
+        sources.last().feed(0.3)
+        assertEquals("no sound is lost", 1.3, recorder.elapsed, 0.05)
+        val outcome = recorder.stop()
+        assertEquals("the header stands once", listOf(0 to true, 1 to false), sent.take(2))
+        assertEquals(outcome.produced, sent.size)
+        assertEquals("the first piece", "1", storeOnly[0])
+        assertEquals("the last one is written down with the rest", null, storeOnly.last())
+        assertEquals("an entry answered only after Stop: all of it is before this one", outcome.produced, recorder.cut())
     }
 
     @Test
@@ -255,6 +287,148 @@ class VoiceRecorderTest {
         val outcome = recorder.stop()
         assertEquals(listOf(0, 1, 2, 3), sent.map { it.first })
         assertEquals(4, outcome.totalForFinalize)
+    }
+
+    // Record again while the stopped recording's last piece is still being sent
+
+    /** Pieces sent per upload address; those of [slow] are answered with [answer], and only once it is there. */
+    private fun answerLate(uploader: ChunkUploader, slow: String, answer: CompletableDeferred<ChunkUploader.UploadAnswer>): Map<String, List<Pair<Int, Boolean>>> {
+        val pieces = mutableMapOf<String, MutableList<Pair<Int, Boolean>>>()
+        val answered = uploader.transport
+        uploader.transport = { r ->
+            val result = answered(r) // notes the piece in [sent]
+            pieces.getOrPut(r.url) { mutableListOf() } += sent.last()
+            if (r.url == slow) answer.await() else result
+        }
+        return pieces
+    }
+
+    private fun gone() = ChunkUploader.UploadAnswer(404, """{"error":"Session not found","code":"session_not_found"}""".toByteArray())
+
+    @Test
+    fun recordAgainWhileTheLastPieceIsStillSent() = test {
+        val (uploader, recorder) = setup()
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        val pieces = answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        assertFalse("the last piece has no answer yet", stopping.isCompleted)
+        assertFalse("the microphone is closed at Stop", sources.last().running)
+
+        recorder.start("new", "http://x/new", 0, 0.0)
+        sources.last().feed(1.2)
+        answer.complete(ChunkUploader.UploadAnswer(202, "{}".toByteArray()))
+        assertEquals("the old recording has its own answer", 1, stopping.await().stored)
+        assertTrue(recorder.isRecording)
+        assertEquals(1.2, recorder.elapsed, 0.1)
+        sources.last().feed(1.3) // what is said after the old piece's answer
+        assertEquals(2.5, recorder.elapsed, 0.1)
+        val outcome = recorder.stop()
+        assertEquals(3, outcome.stored)
+        assertEquals("all of the new recording, its start first", listOf(0 to true, 1 to false, 2 to false), pieces["http://x/new"])
+    }
+
+    @Test
+    fun theOldPiecesRefusalIsNotTheNewRecordings() = test {
+        val (uploader, recorder) = setup()
+        val fatal = mutableListOf<String>()
+        recorder.onFatal = { fatal += it }
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        // Record is pressed, and the server has not named the new recording yet.
+        answer.complete(gone())
+        val outcome = stopping.await()
+        assertTrue("Stop itself says so", outcome.fatalMessage != null)
+        assertEquals("nothing that runs now has failed", emptyList<String>(), fatal)
+    }
+
+    @Test
+    fun theOldPiecesRefusalAfterTheNewRecordingBegan() = test {
+        val (uploader, recorder) = setup()
+        val fatal = mutableListOf<String>()
+        recorder.onFatal = { fatal += it }
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        recorder.start("new", "http://x/new", 0, 0.0)
+        sources.last().feed(0.4)
+        answer.complete(gone())
+        stopping.await()
+        sources.last().feed(0.4)
+        assertEquals(1, recorder.stop().stored)
+        assertEquals(emptyList<String>(), fatal)
+    }
+
+    /** The recording is over, and its limit is still said (the controller only says it then). */
+    @Test
+    fun aLimitFoundAtStopIsSaid() = test {
+        val (uploader, recorder) = setup()
+        val limits = mutableListOf<String>()
+        recorder.onLimit = { limits += it }
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        answer.complete(ChunkUploader.UploadAnswer(400, """{"code":"chunk_index_out_of_range"}""".toByteArray()))
+        assertEquals(1, stopping.await().beyond)
+        assertEquals(listOf(ChunkUploader.LONGEST_RECORDING_MESSAGE), limits)
+    }
+
+    /** A closed microphone can still report its end or a failure: the next recording goes on. */
+    @Test
+    fun theOldMicrophonesLastWordsAreNotTheNewRecordings() = test {
+        val (_, recorder) = setup()
+        val said = mutableListOf<String>()
+        recorder.onSourceFailed = { said += "failed" }
+        recorder.onSourceEnded = { said += "ended" }
+        recorder.start("old", "http://x/c", 0, 0.0)
+        val old = sources.last()
+        old.feed(0.5)
+        recorder.stop()
+        recorder.start("new", "http://x/c", 0, 0.0)
+        old.onFailure?.invoke("late")
+        old.onEnd?.invoke()
+        var levels = 0
+        recorder.onLevel = { levels += 1 }
+        old.feed(1.0)
+        delay(30)
+        assertEquals(emptyList<String>(), said)
+        assertEquals("the bars are the new recording's", 0, levels)
+        assertEquals("nothing of the old microphone", 0.0, recorder.elapsed, 0.01)
+        sources.last().feed(0.5)
+        assertEquals("it still records", 0.5, recorder.elapsed, 0.1)
+        recorder.stop()
+        sources.last().onFailure?.invoke("late")
+        delay(30)
+        assertEquals("nothing records any more", emptyList<String>(), said)
+    }
+
+    /** The server took four seconds to open the recording: the sound since the press comes at once. */
+    @Test
+    fun whatWasSaidBeforeTheRecordingWasOpenIsInIt() = test {
+        val sound = CallControllerTest.Sound()
+        val microphone = CallMicrophone(sound)
+        repeat(200) { sound.hear(1000) }
+        val recorder = VoiceRecorder(setup().first, scope, { microphone }, { FrameEncoder() }, segmentSeconds = 1.0)
+        recorder.start("s20", "http://x/c", 0, 0.0)
+        assertEquals("the clock counts from the press", 4.0, recorder.elapsed, 0.1)
+        sound.hear(1000)
+        val outcome = recorder.stop()
+        assertTrue("${outcome.produced} pieces", outcome.produced >= 4)
+        assertEquals(outcome.produced, outcome.stored)
+        assertEquals((0 until outcome.produced).toList(), sent.map { it.first })
+        assertTrue("its start first", sent.first().second)
     }
 
     @Test

@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -41,7 +43,7 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
         object : VoiceScreenHost {
             override suspend fun ensureMicrophone(): Boolean {
                 // A debug build reading a file needs no microphone (the iPhone's debug file source).
-                if (audio.debugAudioFile != null) return true
+                if (audio.usesDebugSound) return true
                 return org.loore.core.audio.MicrophoneAccess.ensure(
                     granted = granted(context, Manifest.permission.RECORD_AUDIO),
                     request = {
@@ -69,6 +71,10 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
 
             override fun forgetLocalChunks(sessionId: String) = container.uploads.uploader.forget(sessionId)
 
+            override val waiting get() = container.uploads.unopened.waiting
+
+            override fun discardWaiting(name: String) = container.uploads.unopened.discard(name)
+
             override suspend fun awaitAbandonedReleased() {
                 container.uploads.releasing?.join()
             }
@@ -95,7 +101,17 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
         onDispose { model.disappear() }
     }
     LaunchedEffect(model) { model.load() }
-    VoiceScreen(model, audio.inputLevel, proposal = { content, nodeId, meta ->
+    val actions = remember(audio) {
+        LiveActions(
+            stop = audio.voice::stop, mute = audio.voice::mute, goOn = { audio.call.goOn() },
+            resume = audio.voice::resumeRecording, choose = audio.call::choose,
+        )
+    }
+    val live: LiveRecordingSlot = { turn, question ->
+        val state by audio.call.state.collectAsState()
+        LiveRecording(turn, state, audio.call.wave, question, actions)
+    }
+    VoiceScreen(model, audio.inputLevel, live, proposal = { content, nodeId, meta ->
         VoiceProposal(container, models, audio.voice, content, nodeId, meta)
     })
 }

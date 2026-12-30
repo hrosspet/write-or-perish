@@ -11,7 +11,8 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 - Every change runs `.github/workflows/android.yml`: the Terms text check,
   the wrapper check, the JVM tests (`:core:test`), the Robolectric tests
   (`:app:testDebugUnitTest`), the debug build and lint.
-- **Two emulator runs, no phone yet** (below): the screens on 2026-12-10,
+- **Two emulator runs, no phone yet** (below; a live call has its own walk, "A
+  live call"): the screens on 2026-12-10,
   recording, Voice and reply audio on 2026-12-11; and a short look at the
   Log's plus on 2026-12-11 ("The Log's plus"). The look follows the
   iPhone's code (tokens, sizes, paddings); the screens were looked at on the
@@ -1875,6 +1876,74 @@ change.
   as the sheet closes.
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
+
+## One way to speak (2026-12-29)
+
+The web's (`docs/LIVE-CALL.md`, part "Android"; A.258): there is no call any more.
+Record on the Voice screen starts the usual recording, and for an account with
+`live_call` a live conversation listens to the same microphone. Without `live_call`
+nothing is different from the released app.
+
+- **Gone:** the call screen, "Start a call", `AppRoute.Call`, `CallService` and its
+  notification. `/call?node=` opens Voice in that thread.
+- **The turn** (`VoiceTurnController`) has a `VoiceLive`, which `CallController` is:
+  press, open, mute, stop, reset, and `CallOver`, how it ended: answered, ended, or the
+  recording goes on alone (`CallAlone` says why).
+- **One microphone:** `CallMicrophone` gives the recorder what the conversation hears.
+  `VoiceRecorder.cut()` closes a piece at an answered turn, `storeOnly` marks the pieces
+  that live writes down.
+- **The screen** is `LiveRecording`, with the words of `LiveWord`; the notification is
+  the recording's own, with "Mute", "Unmute" or "Continue", and "Stop".
+- **An answer that was spoken over** (`interrupted`): `SpokenOver` in the model,
+  `SpokenOverAnswer` in the thread and in quotes.
+- **Signing out** ends the requests of all conversations of the account, and a
+  transcription key that arrives later is not kept (`CallSecrets.epoch`).
+- **To look at it:** README, "The live conversation on the emulator"
+  (`scripts/voice_walk.py`).
+
+## A live call (2026-12-23)
+
+*The call screen, "Start a call" and `CallService` below are gone since "One way to
+speak"; the rules, the sound and the phone's side are in use there.*
+
+The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
+"Start a call" on the Voice screen, only where the server says `live_call`
+(`LIVE_CALL_V1`, off by default). `AppRoute.Call`, `/call?node=`.
+
+- **The rules are the web's**, in Kotlin (`core/.../call/`), without Android:
+  `CallConformanceTest` replays the web's recorded cases
+  (`frontend/src/call/conformance/`) and `CallSimulationTest` whole calls, with
+  no difference. `CallSession`, `CallController` and `PhoneCallSound` run on
+  the JVM too, with a pretended clock, phone, sound and network.
+- **Android's side** (`app/.../call/`): `AndroidCallEngine` (`AudioRecord` with
+  `VOICE_COMMUNICATION` and the phone's echo canceller, `AudioTrack`),
+  `AndroidCallPhone` (mode, focus, places, the screen at the ear, the network),
+  `CallService` (the foreground service and the notification "Call with
+  Loore"), `CallSpeech` (Loore's parts decoded in memory). They are in use only
+  between a call's start and its end: a recording on the Voice screen finds the
+  phone as before (`AudioRouting` is unchanged).
+- **The call follows its route**, not the Activity: rotation and an Activity
+  made anew don't end it; leaving the screen does (its last words are tried on,
+  and the next call hears nothing of it), and so does swiping the app away. A restored stack never brings a call back (`RouterSnapshot`).
+- **Different from the iPhone:** muted, the microphone is really off; the
+  notification has "Mute", "End" and "Continue" in place of a Live Activity and
+  stays with "Ending" until the last words are sent; a tablet without an
+  earpiece waits when its headphones go; Back does nothing during a call.
+- **Taken over from the web's and the iPhone's reviews (2026-12-23):** whatever
+  may be a word is sent, and only a voice that is surely one makes Loore quieter
+  or wait; "Thinking" stands there only when the turn is over; a call that waits
+  for three minutes ends, also in the middle of an answer; opening the
+  microphone again has a limit; nothing that was still loading begins to play in
+  a call (`ChunkQueue.mayPlay`, `rest`); `/call` opens Voice without
+  `live_call`.
+- **After the second review of Android's own (2026-12-23):** a swipe from
+  Recents is an ordinary end (`CallController.appCloses`; the web's end without
+  waiting, `closeNow`, is not in the app any more); a microphone that is silent
+  before the call is on is said (`CallSound.isLost`); "End" and "Mute" on the
+  notification work while the call starts; a headset that goes during a phone
+  call never makes Loore go on aloud by itself.
+- The walk of this version was `scripts/call_walk.py`; its follower is
+  `scripts/voice_walk.py`.
 
 ## Differences from the iPhone app
 

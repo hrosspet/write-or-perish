@@ -24,6 +24,9 @@ enum AppRoute: Hashable, Sendable {
     /// `glean`: opened from the Glean card (`?glean=1`, #435), or continuing a
     /// thread started there: the thread offers the Glean button.
     case voice(parentId: Int?, resumeLLMId: Int?, glean: Bool = false)
+    /// A live call (`docs/LIVE-CALL.md`): `node` the thread it goes on in, or
+    /// nil for a new one.
+    case call(nodeId: Int?)
     /// `glean`: opened from the Glean card (`/textmode?glean=1`): the new
     /// thread is marked as a Glean thread.
     case textMode(glean: Bool = false)
@@ -118,6 +121,7 @@ enum AppRoute: Hashable, Sendable {
             return .home
         case ("voice", 1):
             return .voice(parentId: int("parent"), resumeLLMId: int("resume"), glean: query["glean"] == "1")
+        case ("call", 1): return .call(nodeId: int("node"))
         case ("textmode", 1): return .textMode(glean: query["glean"] == "1")
         case ("log", 1), ("feed", 1): return .log
         case ("profile", 1), ("dashboard", 1): return .profile
@@ -167,7 +171,7 @@ enum AppRoute: Hashable, Sendable {
     /// `nil` = keep the current tab (threads are pushed where they were opened).
     var preferredTab: AppTab? {
         switch self {
-        case .home, .voice, .textMode, .welcome, .share: return .reflect
+        case .home, .voice, .call, .textMode, .welcome, .share: return .reflect
         case .profile, .todo, .artifacts, .newArtifact: return .artifacts
         case .log: return .log
         case .commons: return .commons

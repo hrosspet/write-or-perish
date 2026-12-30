@@ -64,9 +64,11 @@ import org.loore.app.feature.listen.Glyphs
 import org.loore.app.feature.thread.ToolApprovalDialog
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.feature.ProposalParser
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.ToolCallMeta
+import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.ChapterTitle
 import org.loore.core.voice.InterruptedDraft
 import org.loore.core.voice.VoiceAIBlock
@@ -93,7 +95,12 @@ data class VoiceScreenState(
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
     val atEnd: Boolean = false,
+    /** What was said without a recording on the server and still waits on this phone. */
+    val waiting: List<UnopenedRecordings.Waiting> = emptyList(),
 )
+
+/** The screen while an account that speaks live records ([LiveRecording], which the app passes in). */
+typealias LiveRecordingSlot = @Composable (turn: VoiceTurnController.Snapshot, question: String) -> Unit
 
 /** The reply's proposal card under the player (the thread page's card, which the app passes in). */
 typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCallsMeta: List<ToolCallMeta>?) -> Unit
@@ -111,7 +118,10 @@ typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCal
  * sections.
  */
 @Composable
-fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal: VoiceProposalSlot = { _, _, _ -> }) {
+fun VoiceScreen(
+    model: VoiceScreenModel, inputLevel: StateFlow<Float>, live: LiveRecordingSlot = { _, _ -> },
+    proposal: VoiceProposalSlot = { _, _, _ -> },
+) {
     val turn by model.voice.snapshot.collectAsState()
     val screen by model.screen.collectAsState()
     val online by model.online.collectAsState()
@@ -119,6 +129,7 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
     val player by model.player.state.collectAsState()
     val level by inputLevel.collectAsState()
     val approvals by model.approvals.model.state.collectAsState()
+    val waiting by model.waiting.collectAsState()
     val scope = rememberCoroutineScope()
 
     DisposableEffect(model) {
@@ -141,8 +152,9 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
+        waiting = waiting.filter { it.account != null && it.account == user?.id },
     )
-    VoiceScreenContent(state, model, level, proposal)
+    VoiceScreenContent(state, model, level, live, proposal)
 
     // Changes waiting for approval (2026-11-12): the thread screen's dialog,
     // without "Later" and not dismissed by a tap outside, since no new turn
@@ -154,8 +166,19 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
 
 /** The screen's drawing for [state]; presses go to [model] and its player. */
 @Composable
-fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot = { _, _, _ -> }) {
+fun VoiceScreenContent(
+    state: VoiceScreenState, model: VoiceScreenModel, level: Float, live: LiveRecordingSlot = { _, _ -> },
+    proposal: VoiceProposalSlot = { _, _, _ -> },
+) {
     val c = Loore.colors
+    if (state.turn.phase == Phase.RECORDING && (state.turn.isLive || state.turn.alone != null)) {
+        val user by model.user.collectAsState()
+        Box(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
+            live(state.turn, VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId))
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 20.dp)) { TextModeButton(model) }
+        }
+        return
+    }
     val large = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
         val viewport = maxHeight
@@ -198,6 +221,39 @@ private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreen
         phase == Phase.RECORDING -> RecordingPhase(state, model, level)
         phase == Phase.PROCESSING -> ProcessingPhase(model)
         else -> PlaybackPhase(state, model, proposal)
+    }
+    if (state.screen.ready && phase == Phase.READY) state.waiting.forEach { key(it.name) { WaitingRecording(it, model) } }
+}
+
+/** What was said before a recording was open and the server does not have yet ([UnopenedRecordings]); Record stays usable above it. */
+@Composable
+private fun WaitingRecording(waiting: UnopenedRecordings.Waiting, model: VoiceScreenModel) {
+    val c = Loore.colors
+    Column(
+        Modifier.padding(top = 40.dp).widthIn(max = 320.dp).testTag("voice.waiting"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            UnopenedRecordings.WAITING_TITLE,
+            style = LooreType.serif(16f, FontWeight.Light, italic = true),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            "${LooreDateFormat.dateTime(waiting.saidAt)} · ${AudioTimeFormat.recording(waiting.seconds)}",
+            style = LooreType.sans(13.6f, FontWeight.Light),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            waiting.refusal ?: UnopenedRecordings.UNREACHED_MESSAGE,
+            style = LooreType.sans(13.6f, FontWeight.Light),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        RecoveryButton("Discard", accent = false, tag = "voice.waiting.discard") { model.discard(waiting) }
     }
 }
 
@@ -623,7 +679,7 @@ private fun AIBlockButtons(block: VoiceAIBlock, model: VoiceScreenModel) {
 }
 
 @Composable
-private fun RecoveryButton(text: String, accent: Boolean, tag: String, onClick: () -> Unit) {
+internal fun RecoveryButton(text: String, accent: Boolean, tag: String, onClick: () -> Unit) {
     val c = Loore.colors
     Text(
         text,

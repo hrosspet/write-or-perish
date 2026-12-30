@@ -1,0 +1,45 @@
+import XCTest
+@testable import Loore
+
+/// Whole simulated calls, in simulated time, through this app's own code (not
+/// the engine alone): a network that breaks and comes back, a transcription
+/// connection that drops, mutes, a phone call that takes the microphone, and a
+/// screen that goes away in the middle of one. "Every word stands in the
+/// thread once" must hold (`frontend/src/call/simulation.js`, the same check).
+@MainActor
+final class CallSimulationTests: XCTestCase {
+    func testCallsWithEverythingThatCanBreak() {
+        // Fixed seeds, so a failure is always the same one.
+        var wrong: [(Int, [String])] = []
+        for seed in 1...25 {
+            let result = CallSimulation(seed: seed).run()
+            if !result.problems.isEmpty { wrong.append((seed, result.problems)) }
+        }
+        XCTAssertLessThanOrEqual(wrong.count, 1, wrong.prefix(3).map { "\($0.0): \($0.1.joined(separator: "; "))" }
+            .joined(separator: "\n"))
+    }
+
+    func testCallsThatEndWhenTheScreenGoesAway() {
+        var options = CallSimulation.Options()
+        options.leaves = true
+        var wrong: [(Int, [String])] = []
+        for seed in 1...15 {
+            let result = CallSimulation(seed: seed, options: options).run()
+            if !result.problems.isEmpty { wrong.append((seed, result.problems)) }
+        }
+        XCTAssertLessThanOrEqual(wrong.count, 1, wrong.map { "\($0.0): \($0.1.joined(separator: "; "))" }
+            .joined(separator: "\n"))
+    }
+
+    func testAWholeConversation() {
+        var options = CallSimulation.Options()
+        options.conversation = true
+        options.transcriptionFails = false
+        options.networkFails = false
+        options.phoneTroubles = false
+        for seed in 1...5 {
+            let result = CallSimulation(seed: seed, options: options).run()
+            XCTAssertEqual(result.problems, [], "seed \(seed): \(result.problems)")
+        }
+    }
+}

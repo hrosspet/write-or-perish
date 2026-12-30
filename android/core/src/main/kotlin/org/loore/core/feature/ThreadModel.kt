@@ -322,7 +322,7 @@ class ThreadModel(
         get() {
             val node = node ?: return "Loore"
             if (isLLMPending) return if (isBatchWait) "Processing…" else if (isReadReply) "Gleaning…" else "Thinking…"
-            val first = JsText.trim(node.content).split("\n").first()
+            val first = JsText.trim(node.spokenOver?.saidOnly ?: node.content).split("\n").first()
             val line = JsText.prefix(TITLE_PREFIX.replaceFirst(first, ""), 120)
             return line.ifEmpty { "Loore" }
         }
@@ -561,6 +561,7 @@ class ThreadModel(
                     patchNode {
                         it.copy(
                             content = data.content ?: it.content,
+                            spokenOver = data.spokenOver,
                             toolCallsMeta = data.toolCallsMeta ?: it.toolCallsMeta,
                             feedPicksCount = data.feedPicksCount ?: it.feedPicksCount,
                             llmTaskStatus = TaskStatus.COMPLETED,
@@ -585,6 +586,7 @@ class ThreadModel(
                     patchNode {
                         it.copy(
                             content = data.content ?: it.content,
+                            spokenOver = data.spokenOver,
                             toolCallsMeta = data.toolCallsMeta ?: it.toolCallsMeta,
                             llmTaskError = data.error ?: it.llmTaskError,
                             llmTaskStatus = TaskStatus.CANCELLED,
@@ -1112,7 +1114,7 @@ class ThreadModel(
         } else if (edited != null) {
             patchNode {
                 it.copy(
-                    content = edited.content, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
+                    content = edited.content, spokenOver = edited.spokenOver, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
                     updatedAt = edited.updatedAt, pinnedAt = edited.pinnedAt, hasTTS = edited.hasTTS,
                     permalink = edited.permalink, systemPrompt = edited.systemPrompt,
                 )
