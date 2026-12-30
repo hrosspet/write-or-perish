@@ -77,7 +77,7 @@ struct VoiceView: View {
                     }
                     // Centred when it fits; taller content (a long proposal card under
                     // the reply) scrolls instead of being cut to the screen's height.
-                    content
+                    content(height: viewport.size.height)
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, LooreSpacing.lg)
                         .padding(.vertical, 40)
@@ -125,7 +125,7 @@ struct VoiceView: View {
 
     // MARK: Phases
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(height: CGFloat) -> some View {
         if !recoveryChecked || !availabilityChecked {
             Color.clear.frame(height: 1)
         } else if let draft = interrupted, voice.phase != .recording {
@@ -139,7 +139,7 @@ struct VoiceView: View {
                 }
             case .recording: recordingPhase
             case .processing: processingPhase
-            case .playback: playbackPhase
+            case .playback: playbackPhase(height: height)
             }
         }
     }
@@ -302,9 +302,13 @@ struct VoiceView: View {
         .accessibilityIdentifier("voice.cancel")
     }
 
-    private var playbackPhase: some View {
+    private func playbackPhase(height: CGFloat) -> some View {
         VStack(spacing: 0) {
-            EcgView(active: player.isPlaying, showScanline: false, dim: !player.isPlaying)
+            // On the smallest phones Loore's closing words would push Record under the tabs:
+            // the line makes room there. INTRODUCED HEURISTIC: less than 600 points.
+            if !showsClosing || height >= 600 {
+                EcgView(active: player.isPlaying, showScanline: false, dim: !player.isPlaying)
+            }
             WaveformBars(animated: player.isPlaying).padding(.bottom, 24)
             VoicePlayerControls(player: player)
             VoiceChapterList(player: player)
