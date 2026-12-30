@@ -7059,6 +7059,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if kind == X_API_INPUT:
                     target.ai_usage = chat_at_most(target.ai_usage)
 
+            if closing_reply is not None:
+                closing_reply.mark_written_from = _mark_written_from
+
             def _finalize(target_node, resp):
                 """Write *resp* as the final answer on *target_node* using the
                 EXACT existing single-shot finalize behavior (cost log, Race B
@@ -7084,7 +7087,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if call_reply is not None:
                     f_llm_text = without_marker(f_llm_text)
                 if closing_reply is not None:
-                    closing_reply.take(f_llm_text)
+                    closing_reply.take(f_llm_text, over=True)
                 f_total_tokens = resp["total_tokens"]
                 f_tool_calls = resp.get("tool_calls", [])
                 f_truncated = resp.get("truncated", False)
@@ -7267,6 +7270,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     f_tool_meta = call_reply.tool_meta(
                         target_node, f_tool_meta)
                 if closing_reply is not None:
+                    closing_reply.keep_decisions(target_node)
                     f_tool_meta = closing_reply.meta() + (f_tool_meta or [])
 
                 if f_tool_meta:

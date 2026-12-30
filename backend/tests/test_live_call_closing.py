@@ -272,7 +272,11 @@ class TestItsText:
         ("Nothing to add.", ""), ("[listening]", ""),
         ("There is nothing to add to that.",
          "There is nothing to add to that."),
-        ("Sleep well. [nothing to add]", "Sleep well.")])
+        ("Sleep well. [nothing to add]", "Sleep well."),
+        ("Sleep well. [listening]", "Sleep well."),
+        # The provider failed in the middle of it.
+        ("Sleep well.\n\n[noth", "Sleep well."),
+        ("Sleep well [as you said]", "Sleep well [as you said]")])
     def test_the_mark_is_never_kept(self, text, kept):
         assert closing_text(text) == kept
         if not kept and "listening" not in text:
@@ -288,7 +292,13 @@ class TestItsText:
          "Sleep well.\n\n### New Tasks\n- milk\n\nBye.", "Sleep well."),
         ("Sleep well.\n:::share\nx\n:::", "Sleep well.\n:::share\nx\n:::",
          "Sleep well."),
-        ("One.\n#2 is fine.",) * 3])
+        ("One.\n#2 is fine.",) * 3,
+        ("Sleep well. [nothing to add]", "Sleep well.", "Sleep well."),
+        ("Sleep well.\n\n[ Nothing to add ].", "Sleep well.", "Sleep well."),
+        ("Sleep [listening] well.", "Sleep well.", "Sleep well."),
+        ("Sleep well.\n\n[noth", "Sleep well.", "Sleep well."),
+        ("Sleep [a lot] well [now",) * 3,
+        ("[2026-12-30 18:00 UTC] Sleep well.", "Sleep well.", "Sleep well.")])
     def test_what_is_shown_and_spoken(self, text, shown, spoken, size):
         gate = ClosingGate()
         parts = [gate.feed(text[i:i + size])

@@ -461,7 +461,8 @@ def stop_answer(call):
     if not key or key.startswith("rec:"):
         return None
     body, _ = state.answer(key) or ({}, None)
-    if body.get("reply_id") or (body.get("entry_id") and body.get("error")):
+    if body.get("reply_id") or (body.get("entry_id") and (
+            body.get("error") or body.get("closing"))):
         return body
     # The server was stopped before it noted its answer.
     from backend.utils.live_call_turns import call_entry, reply_under

@@ -206,11 +206,60 @@ class TestTheClosingTurn:
         call, entry, reply, root = _entry(alice, "I was at the river.")
         _, total = _rest(alice, texts)
         live_call.link_recording(SESSION, call, entry.id)
-        draft = _finalize(st, alice, total, root)
+        draft = _finalize(st, alice, total, reply)
         final = db_get(draft.llm_node_id)
         assert final.parent_id == reply.id
-        assert call_recording.stop_fields(draft)["closing"] is True
+        told = call_recording.stop_fields(draft)
+        assert told["closing"] is True
         assert [n.id for n in _entries(alice)] == [entry.id]
+        # Also without the recording's row: the closing turn, not the answer.
+        _db.session.delete(draft)
+        _db.session.commit()
+        assert call_recording.saved_as(SESSION, alice.id) == told
+        assert told["llm_node_id"] == final.id
+
+    @pytest.mark.parametrize("texts", [["I was at the river."], [""]])
+    @pytest.mark.parametrize("heard", [None, 0])
+    def test_an_answer_that_nobody_heard(
+            self, st, alice, texts, heard):  # noqa: F811
+        """The line was gone after the turn: the page never got the answer,
+        and names the place above the entry. It gets that answer."""
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        reply.heard_chars = heard
+        _, total = _rest(alice, texts)
+        live_call.link_recording(SESSION, call, entry.id)
+        draft = _finalize(st, alice, total, root)
+        assert call_recording.stop_fields(draft) == {
+            "llm_node_id": reply.id, "user_node_id": entry.id}
+        assert not st._fake_llm.generate_llm_response.si.called
+        _db.session.delete(draft)
+        _db.session.commit()
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "llm_node_id": reply.id, "user_node_id": entry.id}
+
+    @pytest.mark.parametrize("more", ["", " And then I went home."])
+    def test_the_second_answer_was_not_heard(
+            self, st, alice, more):  # noqa: F811
+        """The first one was. Without new words the second one is what they
+        wait for; with new words Loore closes the conversation, and knows
+        both."""
+        call, entry, reply, root = _entry(alice, "I had a free evening.")
+        second = _node(alice, reply, content="I was at the river.")
+        second.started_from = live_call.call_mark(call)
+        unheard = Node(
+            user_id=alice.id, human_owner_id=alice.id, node_type="llm",
+            parent_id=second.id, llm_model="gpt-5",
+            llm_task_status="completed", privacy_level="private",
+            ai_usage="chat", tool_calls_meta=json.dumps(
+                [{"name": live_call.CALL_MARKER, "call": call.id}]))
+        unheard.set_content("How was it?")
+        _db.session.add(unheard)
+        _db.session.commit()
+        _, total = _rest(alice, ["I was at the river." + more])
+        live_call.link_recording(SESSION, call, second.id)
+        told = call_recording.stop_fields(_finalize(st, alice, total, reply))
+        assert ("closing" in told) is bool(more)
+        assert (told["llm_node_id"] == unheard.id) is not bool(more)
 
     def test_a_sound_without_a_word(self, st, alice):  # noqa: F811
         """It is kept and said, as ever; and the conversation is closed."""
@@ -269,6 +318,29 @@ class TestTheClosingTurn:
         draft = _finalize(st, alice, total, reply)
         assert draft.llm_node_id is not None
         assert draft.streaming_warning is None
+
+
+def test_the_page_finalizes_what_was_left_out(
+        st, alice, monkeypatch):  # noqa: F811
+    """The usage limit was reached at Stop, and the page did not hear of it:
+    nothing is transcribed a second time."""
+    queued = MagicMock()
+    monkeypatch.setattr(st, "queue_batches", queued)
+    call, entry, reply, root = _entry(alice, "I had a free evening.")
+    last = _node(alice, reply, content="Good night.")
+    last.started_from = live_call.call_mark(call)
+    draft, total = _rest(alice, ["words"])
+    NodeTranscriptChunk.query.update({"status": "stored"})
+    live_call.link_recording(SESSION, call, last.id)
+    state = live_call.CallState(call)
+    state.put(final="k1", **{"e:k1": last.id})
+    state.remember_answer("k1", {
+        "entry_id": last.id, "reply_id": None, "closing": True,
+        "code": "monthly_spend_limit_reached"}, 200)
+    draft = _finalize(st, alice, total, reply, status="answered")
+    assert call_recording.stop_fields(draft) == {
+        "closing": True, "user_node_id": last.id}
+    assert not queued.called
 
 
 def test_the_page_finalizes_what_stop_has_answered(

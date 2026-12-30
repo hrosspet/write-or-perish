@@ -104,11 +104,22 @@ def says_nothing(text):
             or said.strip("[]. ").casefold() == NOTHING_TO_ADD.strip("[]"))
 
 
+def _mark_begins(text):
+    """Where the end of *text* may be the beginning of a mark: the place of
+    its bracket, else the length of *text*."""
+    at = text.rfind("[")
+    tail = re.sub(r"\s+", " ", text[at + 1:]).strip().casefold()
+    if at >= 0 and any(mark[1:].startswith(tail)
+                       for mark in (NOTHING_TO_ADD, *MARKERS)):
+        return at
+    return len(text)
+
+
 def closing_text(text):
     """The text of a closing turn without NOTHING_TO_ADD, or any other mark
-    of a live conversation; "" when it is only that."""
+    of a live conversation, wherever it stands; "" when it is only that."""
     said = _NOTHING_RE.sub("", without_marker(text or "")).strip()
-    return "" if says_nothing(said) else said
+    return "" if says_nothing(said) else said[:_mark_begins(said)].rstrip()
 
 
 # INTRODUCED CONSTANTS (heuristics of joined_words). Two texts are the
@@ -557,8 +568,10 @@ class ClosingGate:
     its closing words. ``feed(text)`` returns the new part of them, ("",
     "") while nothing of it is known to be: (to show, to speak).
 
-    Nothing at all from NOTHING_TO_ADD on; it is recognised from its first
-    characters. Nothing is spoken from the first line of a proposal on."""
+    A mark (NOTHING_TO_ADD, MARKERS) is left out wherever it stands, and what
+    may become one is held back until it is known. When the text begins with
+    NOTHING_TO_ADD, nothing of it is said. Nothing is spoken from the first
+    line of a proposal on."""
 
     def __init__(self):
         self._text = ""
@@ -570,35 +583,31 @@ class ClosingGate:
         if self.nothing:
             return "", ""
         self._text += text
-        if not self._shown:
-            begun = _LEADING_STAMPS_RE.sub("", self._text).lstrip()
-            start = begun.casefold()
-            for mark in MARKERS:
-                if start.startswith(mark):
-                    self._text = begun[len(mark):].lstrip()
-                    return self.feed("", over)
-            if (start.startswith(NOTHING_TO_ADD)
-                    or over and says_nothing(self._text)):
-                self.nothing = True
-                return "", ""
-            if not over and (
-                    not start
-                    or any(m.startswith(start) for m in (
-                        NOTHING_TO_ADD, "nothing to add.", *MARKERS))
-                    or start.startswith("[") and _is_stamp_prefix(start)):
-                return "", ""
-        shown, self._shown = self._text[self._shown:], len(self._text)
-        until = len(self._text)
-        proposal = _PROPOSAL_LINE_RE.search(self._text)
+        begun = _LEADING_STAMPS_RE.sub("", self._text).lstrip()
+        start = begun.casefold()
+        if (start.startswith(NOTHING_TO_ADD)
+                or over and says_nothing(self._text)):
+            self.nothing = True
+            return "", ""
+        known = _NOTHING_RE.sub("", without_marker(begun)).lstrip()
+        if not over and not self._shown and (
+                "nothing to add.".startswith(start)
+                or start.startswith("[") and _is_stamp_prefix(start)):
+            return "", ""
+        # Spaces wait too: with a mark behind them they are left out.
+        known = known[:_mark_begins(known)].rstrip(" \t")
+        shown, self._shown = known[self._shown:], max(self._shown, len(known))
+        until = len(known)
+        proposal = _PROPOSAL_LINE_RE.search(known)
         if proposal is not None:
             until = proposal.start()
         elif not over:
             # A last line that may become one.
-            line = self._text.rfind("\n") + 1
-            if self._text[line:line + 1] in ("#", ":"):
+            line = known.rfind("\n") + 1
+            if known[line:line + 1] in ("#", ":"):
                 until = line
         until = max(until, self._spoken)
-        spoken, self._spoken = self._text[self._spoken:until], until
+        spoken, self._spoken = known[self._spoken:until], until
         return shown, spoken
 
 

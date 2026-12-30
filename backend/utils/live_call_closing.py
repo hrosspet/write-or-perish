@@ -19,6 +19,7 @@ mark on its node (CLOSING_MARKER). What is its own:
 """
 import json
 import logging
+import re
 import time
 from datetime import datetime
 
@@ -119,6 +120,21 @@ def is_closing(call, place):
             return True
         node = db.session.get(Node, node.parent_id) if node.parent_id else None
     return False
+
+
+def remember_closing(state, reply_id, place_id):
+    """Stop in the call of *state* has brought the closing turn *reply_id*
+    (None: it was left out) under *place_id*. For a page that asks later
+    (call_recording.stop_fields, saved_as)."""
+    state.put(closing=reply_id or 0, closed_under=place_id or 0)
+
+
+def remembered_closing(state):
+    """What remember_closing noted: (reply id, place id), 0 for none; None
+    when Stop brought no closing turn."""
+    if state.get("closing") is None:
+        return None
+    return int(state.get("closing")), int(state.get("closed_under") or 0)
 
 
 def has_tools(node_id, user_id):
@@ -258,6 +274,10 @@ class ClosingStream(ReplyStream):
         return super().cut_off("")
 
 
+# Where a proposal begins in a text (llm_completion._is_proposal).
+_CARD_START = re.compile(r"^(?:###\s|:::share\b)", re.M | re.I)
+
+
 class ClosingReply:
     """The closing turn in the task that writes it. *is_proposal*(text):
     whether the text holds a proposal the thread shows as a card."""
@@ -277,6 +297,9 @@ class ClosingReply:
         self.results = []
         # The versions of artifacts that are pinned to the node already.
         self.pinned = set()
+        # What marks the node as written from texts with a licence of their
+        # own (generate_llm_response), once that is known.
+        self.mark_written_from = None
 
     @property
     def aloud(self):
@@ -292,19 +315,21 @@ class ClosingReply:
             return None
         return ClosingStream(node, canonicalize, speech=speech, show=show)
 
-    def take(self, text):
+    def take(self, text, over=False):
         """The text of one model call: the first one is what is said; of a
-        later one only a proposal is kept."""
+        later one only a proposal is kept. *over*: none comes after it."""
         said = closing_text(text)
         if self.is_said or says_nothing(text):
             self.is_said = True
             if self._is_proposal(said):
-                self.text = f"{self.text}\n\n{said}".strip()
+                card = said[_CARD_START.search(said).start():]
+                self.text = f"{self.text}\n\n{card}".strip()
         elif said:
             self.is_said = True
             self.text = said
             gate = ClosingGate()
             self.words = gate.feed(said, over=True)[1].strip()
+        self.is_said = self.is_said or over
 
     def acted(self, tool_calls, results):
         self.calls += tool_calls
@@ -325,6 +350,20 @@ class ClosingReply:
         from backend.tasks.llm_completion import _interim_fallback_text
         return self.text or _interim_fallback_text(self.calls)
 
+    def keep_decisions(self, node):
+        """The person may decide on a change that waits while the tools still
+        run: what *node*'s record says of it then stays. Locks its row."""
+        from backend.utils.node_deletion import lock_node
+        if not any(r.get("pending_id") for r in self.results):
+            return
+        if lock_node(node.id) is None:
+            return
+        decided = {m["pending_id"]: m
+                   for m in json.loads(node.tool_calls_meta or "[]")
+                   if isinstance(m, dict) and m.get("pending_id")}
+        self.results = [decided.get(r.get("pending_id"), r)
+                        for r in self.results]
+
     def meta(self):
         """Its node's tool record."""
         aloud = self.aloud and (bool(self.words) or not self.is_said)
@@ -342,6 +381,9 @@ class ClosingReply:
         """After a round of tools, with more to come: what there is so far.
         The page shows and plays it while the tools go on. Not committed."""
         from backend.utils.tokens import approximate_token_count
+        self.keep_decisions(node)
+        if self.mark_written_from is not None:
+            self.mark_written_from(node)
         if self.is_said and self.text:
             node.set_content(self.text)
             node.token_count = approximate_token_count(self.text)
@@ -409,6 +451,7 @@ class ClosingReply:
             _move_below(node.id, node.parent_id, self._user_id)
             db.session.commit()
             return False
+        self.is_said = True
         self.store(node)
         self.finish_speech(node, False)
         node.set_content(self.content())

@@ -176,7 +176,8 @@ class TestTheTask:
             _Provider.reset([
                 ([WORDS, _Tool("read_artifact")],
                  _resp(WORDS, tool_calls=[READ])),
-                ([card], _resp(card))])
+                (["I looked at your list.\n\n", card],
+                 _resp(f"I looked at your list.\n\n{card}"))])
         else:
             _Provider.reset([([WORDS + "\n", "\n##", card[2:]],
                               _resp(f"{WORDS}\n\n{card}"))])
@@ -208,6 +209,76 @@ class TestTheTask:
         node = _fresh(reply.id)
         assert node.llm_task_status == "completed"
         assert node.get_content() == WORDS and _spoken() == WORDS
+
+    def test_what_it_was_written_from_is_marked_with_its_words(
+            self, call):  # noqa: F811
+        """A post from X is in the thread. Its words may stand in the closing
+        words, also when the rest of the turn fails."""
+        from backend.tests.test_training_key_own_rows import _train_user
+        from backend.tests.test_x_api_no_train_marks import TWEET, _x_tweet
+        alice, entry, reply = _closing()
+        _train_user(alice)
+        entry.set_content("What about {quote:%d}?" % _x_tweet(alice).id)
+        entry.ai_usage = reply.ai_usage = "train"
+        _db.session.commit()
+        words = f"You wrote: {TWEET}."
+        seen = []
+
+        def look(_listener):
+            node = _fresh(reply.id)
+            seen.append((node.unlicensed_input, node.ai_usage))
+            raise ValueError("down")
+        _Provider.reset([
+            ([words, _Tool("update_artifact")],
+             _resp(words, tool_calls=[_note_down()])),
+            *[([look], None)] * 4])
+        keys = {"OPENAI_API_KEY_TRAIN": "t", "OPENAI_API_KEY_CHAT": "c"}
+        with mock.patch.object(_llm_task_mod, "CONTINUATION_RETRY_DELAYS",
+                               ()), mock.patch.dict(call.config, keys):
+            _run(entry, reply, alice)
+        node = _fresh(reply.id)
+        assert node.get_content() == words
+        assert seen[0] == (node.unlicensed_input, node.ai_usage) == (
+            "x_api", "chat")
+
+    @pytest.mark.parametrize("approve", [True, False])
+    def test_a_change_decided_while_it_runs(
+            self, call, monkeypatch, approve):  # noqa: F811
+        from backend.utils import foreign_text, tool_approvals
+        monkeypatch.setattr(foreign_text, "history_by_others",
+                            lambda *a, **k: ["reference"])
+        alice, entry, reply = _closing()
+
+        def decide(_listener):
+            draft = Draft.query.filter_by(
+                parent_id=reply.id, label="tool_pending").one()
+            assert tool_approvals.claim(draft.id, alice.id)
+            tool_approvals.decide(
+                _db.session.get(Draft, draft.id), alice.id, approve)
+            _db.session.commit()
+        _Provider.reset([
+            ([WORDS, _Tool("update_artifact")],
+             _resp(WORDS, tool_calls=[_note_down()])),
+            ([decide], _resp("", tool_calls=[READ])),
+            ([], _resp("Noted."))])
+        _run(entry, reply, alice)
+        node = _fresh(reply.id)
+        done = next(m for m in json.loads(node.tool_calls_meta)
+                    if m["name"] == "update_artifact")
+        assert done["approval"] == ("approved" if approve else "rejected")
+        assert tool_approvals.waiting_in_reply(node) == 0
+        assert _memory() == (["The letter is written."] if approve else [])
+
+    def test_no_words_at_all(self, call):  # noqa: F811
+        """What was done is shown, and no speech is made of it."""
+        alice, entry, reply = _closing()
+        _Provider.reset([
+            ([_Tool("update_artifact")], _resp("", tool_calls=[_note_down()])),
+            ([], _resp(""))])
+        _run(entry, reply, alice)
+        node = _fresh(reply.id)
+        assert closing_mark(node)["aloud"] is False
+        assert node.tts_task_status is None and _spoken() == ""
 
     def test_it_fails_before_a_word(self, call):  # noqa: F811
         alice, entry, reply = _closing()

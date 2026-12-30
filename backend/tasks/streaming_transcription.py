@@ -1570,8 +1570,9 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
             return {'session_id': session_id, 'status': 'answered'}
         # Stop of a live conversation in which Loore has answered; only its
         # last words had to come from the recording.
-        closing = (live is not None and not gave_way
-                   and _is_closing(live, parent_id))
+        closing, unheard = (
+            _stop_brings(live, parent_id) if live is not None and not gave_way
+            else (False, None))
         if live is not None and live[1] is not None:
             parent_id = live[1].parent_id
 
@@ -1927,6 +1928,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                     entry=entry,
                     promised=promised,
                     closing=closing,
+                    unheard=unheard,
                     also_say=also_say,
                 )
             except Exception as e:
@@ -1981,26 +1983,32 @@ def _is_change_promised(call, parent_id):
         return False
 
 
-def _is_closing(live, parent_id):
-    """live_call_closing.is_closing for the recording of the conversation
-    *live* (_live_entry), never in the way of a recording."""
+def _stop_brings(live, parent_id):
+    """What Stop brings when the recording of the conversation *live*
+    (_live_entry) supplies its last words: (whether it is the closing turn,
+    the id of an answer to its entry that the person has not heard).
+
+    *parent_id*, the place the page names, tells what they heard: the last
+    answer that has begun to sound there, or what was there before the first
+    one. An answer that never reached them is no answer of Loore's yet: they
+    get it now. Never in the way of a recording."""
     from backend.models import Node
-    from backend.utils.live_call import CallState
     from backend.utils.live_call_closing import is_closing
     from backend.utils.live_call_turns import reply_under
+    call, entry = live
     try:
-        # The answer to its entry, when that was given already.
-        node_id = (reply_under(live[1], live[0]) or live[1].id
-                   if live[1] is not None else parent_id)
-        place = db.session.get(Node, node_id) if node_id else None
-        closing = is_closing(live[0], place)
-        if closing:
-            CallState(live[0]).put(closing=1)
-        return closing
+        place = db.session.get(Node, parent_id) if parent_id else None
+        answer_id = reply_under(entry, call) if entry is not None else None
+        answer = db.session.get(Node, answer_id) if answer_id else None
+        if answer is not None and answer.heard_chars:
+            place = answer
+        unheard = (answer_id if answer is not None
+                   and (place is None or place.id != answer_id) else None)
+        return is_closing(call, place), unheard
     except Exception:  # noqa: BLE001 - then it is the usual reply
         db.session.rollback()
         logger.exception("Whether Stop closes was not found out")
-        return False
+        return False, None
 
 
 def _stop_was_answered(draft):
@@ -2091,7 +2099,7 @@ def _skip_voice_reply(draft, user_node, message):
     db.session.commit()
 
 
-def _close_quietly(draft, also_say=None):
+def _close_quietly(draft, place_id, also_say=None):
     """The closing turn of a live conversation is left out (the usage limit,
     a change that waits for approval): the person is done, and the entry is
     saved. The page is told only that (call_recording.stop_fields)."""
@@ -2099,6 +2107,15 @@ def _close_quietly(draft, also_say=None):
     draft.streaming_status = 'completed'
     draft.streaming_warning = also_say or CLOSED_QUIETLY
     db.session.commit()
+    _remember_closing(draft, None, place_id)
+
+
+def _remember_closing(draft, reply_id, place_id):
+    from backend.utils.live_call import CallState, linked_entry
+    from backend.utils.live_call_closing import remember_closing
+    linked = linked_entry(draft.session_id, draft.user_id)
+    if linked is not None:
+        remember_closing(CallState(linked[0]), reply_id, place_id)
 
 
 def _start_server_side_llm_chain(draft, session_id, transcript,
@@ -2107,7 +2124,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
                                  client=None, prewarm_token=None,
                                  entry=None, skip_message=None,
                                  promised=False, closing=False,
-                                 also_say=None):
+                                 unheard=None, also_say=None):
     """
     Create nodes and kick off LLM + TTS generation server-side.
 
@@ -2133,8 +2150,9 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
 
     *closing*: the reply is the closing turn of a live conversation
     (utils/live_call_closing). Where a reply would be refused it is left out
-    without a word. *also_say*: the draft's warning
-    beside the reply (the recording held no words).
+    without a word. *unheard*: the id of the answer that the person has not
+    heard: when nothing more was said, it is the reply. *also_say*: the
+    draft's warning beside the reply (the recording held no words).
     """
     from backend.models import Node, User
     from backend.utils.live_call_closing import (
@@ -2164,8 +2182,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     live_entry = _go_on_with_live_entry(session_id, transcript, user_id)
     answer = (db.session.get(Node, live_entry[1])
               if live_entry is not None and live_entry[1] else None)
-    if answer is not None and not (
-            closing and has_tools(answer.id, user_id)):
+    if answer is not None and (answer.id == unheard or not (
+            closing and has_tools(answer.id, user_id))):
         # Nothing was said that Loore has not answered: that answer.
         move_session_audio_to_node(draft, live_entry[0], logger, root=(
             pathlib.Path(os.environ.get(
@@ -2265,7 +2283,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             "from AI (session_id=%s user_id=%s node=%s)",
             session_id, user_id, user_node.id)
         if closing:
-            _close_quietly(draft, also_say)
+            _close_quietly(draft, tip_node.id, also_say)
             return
         _skip_voice_reply(
             draft, user_node,
@@ -2336,7 +2354,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             message, session_id, user_id,
         )
         if closing:
-            _close_quietly(draft, also_say)
+            _close_quietly(draft, tip_node.id, also_say)
         else:
             _skip_voice_reply(draft, user_node, message)
         return
@@ -2354,6 +2372,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     draft.llm_node_id = llm_node.id
     draft.streaming_status = 'completed'
     db.session.commit()
+    if closing:
+        _remember_closing(draft, llm_node.id, tip_node.id)
 
     if timing:
         # #371: the finalize task's marks, under the reply node.

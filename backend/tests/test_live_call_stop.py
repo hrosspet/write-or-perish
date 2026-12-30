@@ -527,7 +527,8 @@ class TestStopTwice:
         assert draft.llm_node_id == change
         call_recording.drop(draft)
         assert call_recording.saved_as(SESSION, alice.id) == {
-            "llm_node_id": change, "closing": True}
+            "llm_node_id": change, "user_node_id": reply.id,
+            "closing": True, "aloud": True}
 
     def test_the_entrys_own_sound_ends_it(
             self, call_app, alice, later):  # noqa: F811

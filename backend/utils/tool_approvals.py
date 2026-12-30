@@ -565,6 +565,11 @@ def decide(draft, user_id, approve):
         result["approval"] = outcome
     result["decided_at"] = datetime.utcnow().isoformat() + "Z"
     if node is not None:
+        from backend.utils.live_call_closing import closing_mark
+        if closing_mark(node) is not None:
+            # Its tools may still be running, and write the same record.
+            from backend.utils.node_deletion import lock_node
+            node = lock_node(node.id) or node
         _record_outcome(node, draft.id, result)
     db.session.delete(draft)
     return outcome, result

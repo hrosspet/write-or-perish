@@ -330,6 +330,16 @@ test('live gave way before Stop: the server is told that Loore has to answer', a
   expect(mockStreaming.stopStreaming).toHaveBeenCalledWith({ parent_id: 12, gave_way: true });
 });
 
+test('a recording that is gone on with after a reload: the same', async () => {
+  await recording();
+  act(() => session().handleResumeSession({
+    sessionId: 's1', draftId: 5, chunkCount: 4, parentId: 12, mimeType: 'audio/webm',
+  }));
+  act(() => session().handleStop());
+  expect(mockStreaming.stopStreaming).toHaveBeenCalledWith(
+    expect.objectContaining({ gave_way: true }));
+});
+
 test('the second tap of a double tap on Stop is no Record', async () => {
   await recording();
   act(() => session().handleStop());
