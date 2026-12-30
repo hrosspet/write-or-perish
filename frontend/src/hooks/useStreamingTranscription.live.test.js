@@ -227,6 +227,39 @@ test('another microphone comes in between: it is stopped too, and nobody waits f
   expect(counted()).toEqual([1]);
 });
 
+// Record is pressed again while the old recorder still owes its last sound.
+test.each([
+  ['the answer came, then the last sound', (along) => along.over({ isSaved: true }), 'old'],
+  ['the answer came, the last sound never does', (along) => along.over({ isSaved: true }), 'never'],
+  ['the screen was left, then the last sound comes', (along, result) => result.current.cancelStreaming(), 'old'],
+])('an old Stop does not stop the next recording: %s', async (_, end, gives) => {
+  const { along, result } = await record();
+  recorders[0].silent = true;
+  act(() => { along.stop(); });
+  act(() => { end(along, result); });
+  await flush();
+  sessions += 1; session = `s${sessions}`;
+  await act(async () => { await result.current.startStreaming(5, { audio: SOUND, live: true }); });
+  await act(async () => {
+    if (gives === 'never') recorders[1].give();
+    else {
+      if (recorders[0].ondataavailable) recorders[0].give();
+      if (recorders[0].onstop) recorders[0].onstop();
+    }
+  });
+  await flush();
+  expect(recorders.map((r) => r.state)).toEqual(['inactive', 'recording']);
+  expect(tracks[tracks.length - 1].readyState).toBe('live');
+  expect(result.current.sessionState).toBe('recording');
+
+  // Its own Stop stops it.
+  let stopped = false;
+  await act(async () => { along.stop().then(() => { stopped = true; }); });
+  await flush();
+  expect(recorders[1].state).toBe('inactive');
+  expect(stopped).toBe(true);
+});
+
 test('a browser that starts no second recorder is not cut: the words stay in one piece', async () => {
   const { along } = await record();
   global.MediaRecorder = class extends FakeRecorder { start() { throw new Error('one at a time'); } };

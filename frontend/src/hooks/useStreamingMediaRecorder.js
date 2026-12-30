@@ -109,6 +109,7 @@ export function useStreamingMediaRecorder({
   const replacementsRef = useRef(0);
   const unmountedRef = useRef(false);
   const stoppingRef = useRef(null); // The last stop (stopRecording)
+  const runRef = useRef(0); // Counts the recordings
 
   // Mark the recording as held without the person's doing. The
   // onInterruption callback fires once per interruption episode (mute and
@@ -194,6 +195,7 @@ export function useStreamingMediaRecorder({
     mutedRef.current = false;
     cuttingRef.current = null;
     stoppingRef.current = null;
+    runRef.current += 1;
     setInterrupted(false);
     setMediaBlob(null);
     setMediaUrl('');
@@ -877,10 +879,14 @@ export function useStreamingMediaRecorder({
 
   // A live conversation stops the recorder, and then the recording that has to
   // answer does: that one waits for the same last sound, or its count of the
-  // chunks would miss it, and the server would refuse it.
+  // chunks would miss it, and the server would refuse it. One that has waited
+  // stops only the recording it was for, not the next one.
   const stopRecording = useCallback(() => {
     const before = stoppingRef.current;
-    const stopping = before ? before.then(stopNow) : stopNow();
+    const run = runRef.current;
+    const stopping = before
+      ? before.then(() => (run === runRef.current ? stopNow() : undefined))
+      : stopNow();
     stoppingRef.current = stopping;
     return stopping;
   }, [stopNow]);
