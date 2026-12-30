@@ -21,7 +21,7 @@ final class ReplyLine {
         /// The pieces of the reply; more may come.
         var urls: [URL]
         var current: Int
-        /// It sounds or has, or it waits for Play.
+        /// It sounds, or has.
         var hasBegun: Bool
         /// Its last word was said.
         var isOver: Bool
@@ -30,16 +30,13 @@ final class ReplyLine {
     // INTRODUCED HEURISTICS (the web's). After the last word the line stays until what was
     // said has left the page.
     static let rests = 3000.0
-    /// As the first piece begins, the pulse stays still for so long: the line may take its
-    /// place in a moment.
+    /// So long after the first sound the line rests though nothing could be read yet.
     static let firstWait = 700.0
     /// The player says that it plays, and its time stands still for this long: it loads.
     static let stuck = 200.0
 
-    /// The line takes the pulse's place.
-    private(set) var isShown = false
-    /// The pulse, where it is shown, does not move yet.
-    private(set) var isStill = true
+    /// The line stands there; else the pulse and the bars.
+    private(set) var isShown = true
     let wave: CallWave
 
     @ObservationIgnored private let time: CallTime
@@ -48,10 +45,11 @@ final class ReplyLine {
     /// A piece's points, nil when they can't be had.
     @ObservationIgnored private let read: (URL) async -> SpeechPoints?
     @ObservationIgnored private var pieces: [URL: SpeechPoints] = [:]
-    @ObservationIgnored private var asked: Set<URL> = []
+    @ObservationIgnored private var failed: Set<URL> = []
     @ObservationIgnored private var isReading = false
     @ObservationIgnored private var moment: Moment?
     @ObservationIgnored private var hasBegun = false
+    @ObservationIgnored private var hasWaited = false
     @ObservationIgnored private var hasRested = false
     @ObservationIgnored private var resting: CallTimer?
     @ObservationIgnored private var last: (place: Place, at: Double)?
@@ -69,7 +67,10 @@ final class ReplyLine {
         self.moment = moment
         if moment.hasBegun, !hasBegun {
             hasBegun = true
-            time.after(Self.firstWait) { [weak self] in self?.isStill = false }
+            time.after(Self.firstWait) { [weak self] in
+                self?.hasWaited = true
+                self?.decide()
+            }
         }
         if !moment.isOver {
             resting?.cancel()
@@ -90,23 +91,26 @@ final class ReplyLine {
     private func readNext() {
         guard !isReading, let moment else { return }
         let needed = moment.urls.dropFirst(moment.current).prefix(2)
-        guard let url = needed.first(where: { !asked.contains($0) }) else { return }
-        asked.insert(url)
+        guard let url = needed.first(where: { pieces[$0] == nil && !failed.contains($0) }) else { return }
         isReading = true
         Task { [weak self, read] in
             let points = await read(url)
-            self?.pieces[url] = points
-            self?.isReading = false
-            self?.decide()
-            self?.readNext()
+            guard let self else { return }
+            if let points { pieces[url] = points } else { failed.insert(url) }
+            isReading = false
+            decide()
+            readNext()
         }
     }
 
-    /// The pulse only where nothing of this reply could be read. A piece that isn't yet has
-    /// the line at rest.
+    /// The line rests until its points are there. The pulse and the bars stand there while a
+    /// piece is said that can't be read: a line that doesn't move while Loore speaks would be
+    /// wrong. So they do when the first piece is still being read after a moment.
     private func decide() {
         guard let moment else { return }
-        let shows = hasBegun && !hasRested && moment.urls.contains { pieces[$0] != nil }
+        let cantBeRead = moment.urls.indices.contains(moment.current) && failed.contains(moment.urls[moment.current])
+        let isLate = hasWaited && !moment.urls.contains { pieces[$0] != nil }
+        let shows = !hasRested && !cantBeRead && !isLate
         if isShown != shows { isShown = shows }
     }
 

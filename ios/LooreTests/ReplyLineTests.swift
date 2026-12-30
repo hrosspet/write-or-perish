@@ -115,12 +115,12 @@ final class ReplyLineTests: XCTestCase {
         XCTAssertEqual(height(500), 0)
     }
 
-    func testThePulseUntilItSounds() async {
+    func testItRestsUntilItSounds() async {
+        XCTAssertTrue(line.isShown, "from the first moment")
         await follow(moment(begun: false))
-        XCTAssertFalse(line.isShown, "read, but nothing is heard yet")
-        XCTAssertTrue(line.isStill)
-        await follow(moment())
-        XCTAssertTrue(line.isShown)
+        draw(3000)
+        XCTAssertTrue(line.isShown, "it may wait for Play")
+        XCTAssertEqual(height(500), 0)
     }
 
     /// A long reply: a piece is read when the one before it is said, one at a time.
@@ -132,13 +132,11 @@ final class ReplyLineTests: XCTestCase {
         XCTAssertEqual(readings, Array(urls[0...1]))
         await follow(moment(urls, 1))
         XCTAssertEqual(readings, Array(urls[0...2]))
-        // The one that can't be read has the line at rest: the rest of the reply could be.
         await follow(moment(urls, 3))
         XCTAssertEqual(readings, urls)
+        XCTAssertFalse(line.isShown, "it can't be read: never a line that doesn't move while Loore speaks")
+        await follow(moment(urls, 4))
         XCTAssertTrue(line.isShown)
-        say(urls[3])
-        draw(500)
-        XCTAssertEqual(height(250), 0)
         say(urls[4])
         draw(500)
         XCTAssertEqual(height(250), 0.5, accuracy: 0.01)
@@ -170,17 +168,30 @@ final class ReplyLineTests: XCTestCase {
         return file
     }
 
-    func testWithoutItsFileThePulseBeginsToMove() async {
-        files = [:]
+    /// The first piece is still being read when it is said.
+    func testThePulseWhileTheFirstPieceIsLate() async {
+        var arrives: CheckedContinuation<SpeechPoints?, Never>?
+        line = ReplyLine(time: time, place: { nil }, read: { _ in await withCheckedContinuation { arrives = $0 } })
         await follow(moment(begun: false))
         time.pass(2000)
-        XCTAssertTrue(line.isStill, "nothing is heard yet")
         await follow(moment())
         time.pass(600)
-        XCTAssertTrue(line.isStill, "the line may come in a moment")
+        XCTAssertTrue(line.isShown, "it may be there in a moment")
         time.pass(200)
-        XCTAssertFalse(line.isStill)
         XCTAssertFalse(line.isShown)
+        arrives?.resume(returning: SpeechPoints(samples: files[first]!))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(line.isShown)
+
+        // A later one that is late has the line at rest.
+        arrives = nil
+        await follow(moment([first, second], 1))
+        XCTAssertNotNil(arrives)
+        time.pass(5000)
+        XCTAssertTrue(line.isShown)
+        arrives?.resume(returning: nil)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(line.isShown, "it can't be read")
     }
 
     func testAfterTheLastWordItComesToRest() async {

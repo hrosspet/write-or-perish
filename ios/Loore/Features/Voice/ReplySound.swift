@@ -35,31 +35,30 @@ private struct LiveReplySound: View {
 
     private var moment: ReplyLine.Moment {
         .init(urls: player.entries.map(\.url), current: player.currentIndex,
-              hasBegun: player.cumulativeTime > 0 || !player.isPlaying,
+              hasBegun: player.cumulativeTime > 0,
               isOver: !player.isPlaying && player.totalDuration > 0 && player.cumulativeTime >= player.totalDuration)
     }
 
     var body: some View {
-        let isShown = line?.isShown == true
-        let moves = player.isPlaying && line?.isStill == false
+        let isShown = line?.isShown ?? true
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                if isShown, let line {
+                if isShown {
                     // While nothing is heard it runs flat, and the dot stays Loore's.
-                    CallLine(wave: line.wave, state: .speaking, room: room, hasPulse: !isLow)
+                    CallLine(wave: line?.wave, state: .speaking, room: room, hasPulse: !isLow)
                         .frame(maxWidth: 440)
                         .frame(height: room)
                         // It begins as the pulse, at the same place: no fading into it.
                         .transition(.asymmetric(insertion: .identity, removal: .opacity))
                 } else if isLow {
-                    WaveformBars(animated: moves).frame(height: room)
+                    WaveformBars(animated: player.isPlaying).frame(height: room)
                 } else {
-                    EcgView(active: moves, showScanline: false, dim: !moves)
+                    EcgView(active: player.isPlaying, showScanline: false, dim: !player.isPlaying)
                         .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
             .frame(height: isLow ? room : room + 32, alignment: .top)
-            if !isLow { WaveformBars(animated: moves).opacity(isShown ? 0 : 1) }
+            if !isLow { WaveformBars(animated: player.isPlaying).opacity(isShown ? 0 : 1) }
         }
         .padding(.bottom, 24)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: isShown)
