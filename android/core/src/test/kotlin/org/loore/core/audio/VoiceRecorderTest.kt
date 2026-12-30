@@ -276,7 +276,10 @@ class VoiceRecorderTest {
         val (_, recorder) = setup()
         val gaps = gaps(recorder)
         var held = 0
-        recorder.onEncoderStopped = { held += 1 }
+        recorder.onEncoderStopped = {
+            held += 1
+            recorder.interrupt()
+        }
         recorder.start("e5", "http://x/c", 0, 0.0)
         sources.last().feed(0.6)
         noEncoder = IllegalStateException("none free")
@@ -297,6 +300,35 @@ class VoiceRecorderTest {
         assertEquals(2, recorder.stop().stored)
         assertEquals(listOf(0 to true, 1 to true), sent)
         assertEquals(1, held)
+    }
+
+    /** A live conversation goes on without the recording: a new encoder is tried at each cut, and all until then is missing. */
+    @Test
+    fun aRecordingThatIsNotHeldTriesAgainAtTheNextCut() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        var stopped = 0
+        recorder.onEncoderStopped = { stopped += 1 }
+        recorder.start("e7", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        noEncoder = IllegalStateException("none free")
+        encoders.last().failed = true
+        sources.last().feed(1.0)
+        delay(30)
+        assertEquals(1, stopped)
+        assertFalse("the microphone goes on", sources.last().paused)
+        sources.last().feed(1.0)
+        assertEquals("the piece before is one", 1, recorder.cut())
+        assertEquals("still none", 2, stopped)
+        sources.last().feed(1.0)
+        noEncoder = null
+        assertEquals("nothing came in between", 1, recorder.cut())
+        assertEquals(2, encoders.size)
+        assertEquals("all of it", 3.0, gaps.single().first, 0.05)
+        sources.last().feed(0.5)
+        assertEquals(2, recorder.stop().stored)
+        assertEquals(listOf(0 to true, 1 to true), sent)
+        assertEquals("one that works is left alone", 2, encoders.size)
     }
 
     @Test

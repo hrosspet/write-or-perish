@@ -138,8 +138,15 @@ interface VoiceRecording {
      */
     var onGap: ((seconds: Double, goesOn: Boolean) -> Unit)?
 
-    /** The encoder failed and no new one goes on: capture is held, as after an interruption. */
+    /**
+     * The encoder failed and no new one goes on: nothing is recorded any more. The
+     * recording is to be held ([interrupt]), as after an interruption, or goes on
+     * without, until [retryEncoder].
+     */
     var onEncoderStopped: (() -> Unit)?
+
+    /** A recording that goes on without an encoder tries to get one; also at each [cut]. */
+    fun retryEncoder()
 
     /** Starts capture; chunks go to [uploadUrl] numbered from [firstChunkIndex]. Throws when the microphone cannot start. */
     fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double)

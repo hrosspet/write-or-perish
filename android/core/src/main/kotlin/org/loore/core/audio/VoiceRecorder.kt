@@ -345,9 +345,23 @@ class VoiceRecorder(
             check(failures.size < FAILURES_ALLOWED) { "${failures.size} have failed" }
             renewWriter()
         } catch (e: Exception) {
-            notes.note("no new encoder (${e.message})")
-            interrupt()
-            onEncoderStopped?.invoke()
+            withoutEncoder(e)
+        }
+    }
+
+    /** The microphone goes on, and what it brings counts as missing: whether the recording is held is the listener's matter. */
+    private fun withoutEncoder(why: Exception) {
+        notes.note("no new encoder (${why.message})")
+        writer?.finish()
+        onEncoderStopped?.invoke()
+    }
+
+    override fun retryEncoder() {
+        if (writer?.hasFailed != true || !gateOpen) return
+        try {
+            renewWriter()
+        } catch (e: Exception) {
+            withoutEncoder(e)
         }
     }
 
@@ -390,6 +404,7 @@ class VoiceRecorder(
      * the piece (the web's recorder has to start again for it).
      */
     override fun cut(): Int {
+        retryEncoder()
         val writer = writer ?: return afterLast
         writer.flush()
         drainInbox()

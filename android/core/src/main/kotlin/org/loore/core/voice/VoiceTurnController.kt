@@ -576,9 +576,7 @@ class VoiceTurnController(
         recorder.onFatal = { uploadFailedFatally(it) }
         recorder.onLimit = { reachedLimit(it) }
         recorder.onSourceFailed = { microphoneFailed() }
-        recorder.onEncoderStopped = {
-            if (state == State.RECORDING || state == State.STARTING) holdForInterruption(VoiceRecorder.ENCODER_STOPPED_MESSAGE)
-        }
+        recorder.onEncoderStopped = { encoderStopped() }
         recorder.onGap = { seconds, goesOn -> missesSound(seconds, goesOn) }
     }
 
@@ -881,6 +879,8 @@ class VoiceTurnController(
                 cueOn()
                 finalizeRecording(generation)
             } else {
+                // From here on the recording has to hold what is said.
+                recorder.retryEncoder()
                 audio.refreshNowPlaying()
             }
             return
@@ -1309,6 +1309,15 @@ class VoiceTurnController(
     private fun missesSound(seconds: Double, goesOn: Boolean) {
         notices.lastingToast(VoiceRecorder.gapMessage(seconds, goesOn))
         audio.playErrorSound()
+    }
+
+    /**
+     * The encoder failed and no new one goes on. A live conversation hears the person all the
+     * same and goes on: the next one is tried at its next cut, and when it gives way ([liveOver]).
+     */
+    private fun encoderStopped() {
+        if (isLive || (state != State.RECORDING && state != State.STARTING)) return
+        holdForInterruption(VoiceRecorder.ENCODER_STOPPED_MESSAGE)
     }
 
     private fun uploadFailedFatally(message: String) {

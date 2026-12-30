@@ -9,6 +9,7 @@ import org.junit.Test
 import org.loore.core.audio.PcmSource
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
+import org.loore.core.audio.VoiceRecorder
 import org.loore.core.call.CallAlone
 import org.loore.core.call.CallControllerTest
 import org.loore.core.call.CallEndReason
@@ -482,6 +483,33 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertTrue(turn.isPaused)
         assertTrue("pause" in recorder.calls)
         turn.mute(false)
+        assertFalse(turn.isPaused)
+    }
+
+    /** #1089: the conversation hears the person all the same. Held is the recording that has to go on alone. */
+    @Test
+    fun aRecordingWithoutAnEncoderIsHeldOnlyWhenItIsAlone() = test {
+        record()
+        recorder.hasNoEncoder = true
+        recorder.onEncoderStopped?.invoke()
+        assertFalse("live has no Resume", turn.isInterrupted)
+        assertFalse(turn.isPaused)
+        assertTrue(notices.toasts.isEmpty())
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        assertTrue(turn.isInterrupted)
+        assertEquals(VoiceRecorder.ENCODER_STOPPED_MESSAGE, notices.toasts.single())
+        recorder.hasNoEncoder = false
+        turn.resumeRecording()
+        assertFalse(turn.isInterrupted)
+        assertEquals("resume", recorder.calls.last())
+    }
+
+    @Test
+    fun aRecordingThatFindsAnEncoderGoesOnAlone() = test {
+        record()
+        recorder.onEncoderStopped?.invoke()
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        assertFalse(turn.isInterrupted)
         assertFalse(turn.isPaused)
     }
 
