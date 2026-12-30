@@ -78,6 +78,15 @@ export const USUAL = {
   again: 8, // turns that may go on with the last answer (AGAIN_AFTER)
   lateFinal: 0.05, // and of the segments whose words take seconds
   startsWithin: null, // ms the server may take to answer the start; null: at once
+  // The way up: [[from ms, kB a second], ...]; null: all of it goes at once.
+  link: null,
+  // So many bytes of a connection are held by the browser and the system, and
+  // are not in its bufferedAmount (measured in Chrome on a Mac: 150 to 300 kB,
+  // which is 3 to 4 s of the live sound).
+  hidden: 200000,
+  // And so many the router holds: a request waits behind them.
+  router: 64000,
+  exchanges: 4, // of a conversation
 };
 
 export async function simulateCall(seed, options = {}) {
@@ -92,6 +101,60 @@ export async function simulateCall(seed, options = {}) {
   const note = (what, data = '') => log.push(`${((Date.now() - beganAt) / 1000).toFixed(2)} ${what} ${
     typeof data === 'string' ? data : JSON.stringify(data)}`);
   const later = (ms, then) => setTimeout(then, ms);
+
+  // ── The way up ─────────────────────────────────────────────────────────
+  // All that is being sent shares it equally: the live sound (64 kB for a
+  // second of it), each entry's own recording, the running one, requests.
+  let flows = []; // {queue: [{left, then}], gone}
+  const newFlow = () => ({ queue: [], gone: false });
+  const bytesOf = (flow) => flow.queue.reduce((sum, { left }) => sum + left, 0);
+  let isWide = !o.link; // everything goes at once
+  let carried = 0;
+  let waiting = []; // {from, then}: requests, once so much was carried
+  const rateNow = () => (isWide ? Infinity
+    : o.link.filter(([from]) => from <= Date.now() - beganAt).pop()[1]);
+  const sendUp = (bytes, flow, then) => {
+    if (isWide) { then(); return; }
+    flow.queue.push({ left: bytes, then });
+    if (!flows.includes(flow)) flows.push(flow);
+  };
+  const pump = (ms) => {
+    let left = rateNow() * ms;
+    const arrived = [];
+    flows = flows.filter((flow) => !flow.gone && flow.queue.length);
+    while (left > 0.5 && flows.length) {
+      const each = left / flows.length;
+      left = 0;
+      flows.forEach((flow) => {
+        let share = each;
+        while (share > 0 && flow.queue.length) {
+          const [first] = flow.queue;
+          if (first.left <= share) {
+            share -= first.left;
+            arrived.push([flow, first.then]);
+            flow.queue.shift();
+          } else {
+            first.left -= share;
+            share = 0;
+          }
+        }
+        left += share;
+      });
+      flows = flows.filter((flow) => flow.queue.length);
+    }
+    carried += rateNow() * ms - left;
+    const next = waiting.filter(({ from }) => !flows.length || carried >= from);
+    waiting = waiting.filter((one) => !next.includes(one));
+    arrived.forEach(([flow, then]) => { if (!flow.gone) then(); });
+    next.forEach(({ then }) => sendUp(1000, newFlow(), then));
+  };
+  // A small request, or a new connection's first packet.
+  const askUp = (then) => {
+    if (isWide) { then(); return; }
+    waiting.push({
+      from: carried + Math.min(o.router, flows.reduce((sum, flow) => sum + bytesOf(flow), 0)), then,
+    });
+  };
 
   const spoken = []; // {id, from, sentence, first, last, frames}
   const byId = (id) => spoken.find((word) => word.id === id);
@@ -108,14 +171,15 @@ export async function simulateCall(seed, options = {}) {
       this.readyState = 0;
       this.item = null;
       this.dead = openai.silent;
+      this.flow = newFlow();
       openai.sockets.add(this);
-      later(between(80, 400), () => {
+      later(between(80, 400), () => askUp(() => {
         if (this.readyState === 3 || this.dead) return;
         if (openai.silent) { this.dead = true; return; }
         if (!openai.up) { this.lose(); return; }
         this.readyState = 1;
         this.say('session.created');
-      });
+      }));
     }
 
     say(type, data) {
@@ -131,11 +195,19 @@ export async function simulateCall(seed, options = {}) {
 
     close() {
       this.readyState = 3;
+      this.flow.gone = true;
       openai.sockets.delete(this);
     }
 
+    get bufferedAmount() { return Math.max(0, bytesOf(this.flow) - o.hidden); }
+
     send(message) {
       if (this.readyState !== 1) throw new Error('not open');
+      sendUp(message.length, this.flow, () => this.take(message));
+    }
+
+    take(message) {
+      if (this.readyState !== 1) return;
       const { type, audio } = JSON.parse(message);
       if (type === 'input_audio_buffer.append') this.append(audio);
       if (type === 'input_audio_buffer.commit') this.commit();
@@ -368,7 +440,7 @@ export async function simulateCall(seed, options = {}) {
     if (server.mode === '502') return respond(httpError(502), between(20, 200));
     return null;
   };
-  api.post.mockImplementation((url, body) => {
+  const takeRequest = (url, body) => {
     server.requests.push([Date.now(), url]);
     const broken = isBroken(url === '/call/turn' ? 'turn' : url);
     if (broken) return broken;
@@ -402,11 +474,15 @@ export async function simulateCall(seed, options = {}) {
     } else if (url === '/call/end') answer = takeEnd(body);
     if (body.key) server.answers.set(body.key, answer);
     return respond(answer, ms);
-  });
+  };
+  api.post.mockImplementation((url, body) => (isWide ? takeRequest(url, body)
+    : new Promise((resolve) => { later(between(0, 300), () => askUp(resolve)); })
+      .then(() => takeRequest(url, body))));
   uploadRecording.mockImplementation(async ({ entryId, file, transcribe, reply = true }) => {
     server.requests.push([Date.now(), 'recording']);
     const broken = isBroken('recording');
     if (broken) await broken;
+    if (!isWide) await new Promise((resolve) => { sendUp(file.size, newFlow(), resolve); });
     const entry = server.entries.get(entryId);
     const answer = { entry_id: entryId };
     if (transcribe) {
@@ -527,7 +603,8 @@ export async function simulateCall(seed, options = {}) {
   const tape = {
     on: true, muted: false, frames: [], next: 0, since: 0, uploads: [], failed: [],
   };
-  const upload = async (index, frames) => {
+  const upload = async (index, frames, bytes = 0) => {
+    if (!isWide) await new Promise((resolve) => { sendUp(bytes, newFlow(), resolve); });
     for (const pause of [2000, 4000, 8000, 16000, 0]) {
       if (server.mode === 'up' || server.mode === 'deaf') {
         await new Promise((resolve) => { later(between(100, 500), resolve); });
@@ -543,7 +620,7 @@ export async function simulateCall(seed, options = {}) {
   };
   const cutTape = () => {
     if (tape.since) {
-      tape.uploads.push(upload(tape.next, tape.frames));
+      tape.uploads.push(upload(tape.next, tape.frames, tape.since * 8));
       tape.next += 1;
     }
     Object.assign(tape, { frames: [], since: 0 });
@@ -716,7 +793,7 @@ export async function simulateCall(seed, options = {}) {
     // Between two parts of the answer there may be a second of silence.
     if (answered ? Date.now() - Math.max(answered[0], voiceEndedAt) < 2000
       : t < until + 15000) return;
-    if (exchanges.length < 4) sayExchange(t + 100);
+    if (exchanges.length < o.exchanges) sayExchange(t + 100);
     else endAt = t;
   };
 
@@ -757,6 +834,7 @@ export async function simulateCall(seed, options = {}) {
       if (!muted && !ended) word.frames += 1;
     }
     jest.advanceTimersByTime(FRAME_MS);
+    pump(FRAME_MS);
     player.step();
     const heard = tape.muted ? new Int16Array(FRAME) : samples;
     if (tape.on) {
@@ -773,6 +851,8 @@ export async function simulateCall(seed, options = {}) {
   const requestsDuring = server.requests.length;
   openaiIs('up');
   serverIs('up');
+  isWide = true;
+  pump(1);
   for (let i = 0; i < 200; i += 1) { jest.advanceTimersByTime(1000); await settled(); }
   const socketsLeft = openai.sockets.size;
   const requestsThen = server.requests.length;
@@ -813,6 +893,7 @@ export async function simulateCall(seed, options = {}) {
   const turns = server.requests.filter(([, url]) => url === '/call/turn')
     .map(([when]) => when - beganAt);
   const measures = {
+    answered: [], // how long each answer's voice took
     talked, sent: openai.seconds, turns: exchanges.length, waits: [], dropped: 0, brokenIn: 0,
     sentences: 0, pieces: 0, misheard: 0, words: spoken.length, interrupted,
   };
@@ -820,6 +901,8 @@ export async function simulateCall(seed, options = {}) {
     const next = i + 1 < exchanges.length ? exchanges[i + 1].from : Infinity;
     const own = turns.filter((when) => when > from && when < next);
     const began = begins.map(([when]) => when - beganAt).filter((when) => when > from && when < next);
+    const first = began.find((when) => when >= until);
+    if (first !== undefined) measures.answered.push(first - until);
     measures.brokenIn += began.filter((when) => when < until).length;
     measures.dropped += Math.max(0, own.length - 1);
     const final = own.filter((when) => when >= until && (!began.length
