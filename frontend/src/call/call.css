@@ -99,6 +99,10 @@
   margin-bottom: 40px;
   text-align: center;
 }
+/* Below the "Text Mode" button, where that stands above the text's column. */
+@media (max-width: 880px) {
+  .call-closing { padding-top: 32px; }
+}
 .call-closing .call-said { font-size: clamp(1.1rem, 2.2vw, 1.4rem); white-space: normal; }
 .call-noting {
   min-height: 1.5em;
