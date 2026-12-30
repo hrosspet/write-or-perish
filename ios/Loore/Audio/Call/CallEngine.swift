@@ -165,7 +165,7 @@ final class CallEngine {
         var stop = false // the server is asked for the reply to Stop
         var key: String? // of the turn that asked for it
         var sentAt = 0.0
-        var isEmpty = false // it holds no words of theirs
+        var isEmpty = false // it holds no words of theirs, and nothing was promised
     }
 
     private let clock: () -> Double
@@ -725,7 +725,8 @@ final class CallEngine {
         entry.posting = Posting(key: key, segments: [], words: SegmentWords(), missing: false)
         ending?.key = key
         ending?.sentAt = now
-        ending?.isEmpty = true
+        // What Loore promised is asked for as words are: without an answer the recording does it.
+        ending?.isEmpty = !promised
         command(.turn(CallTurn(key: key, text: "", parentId: parentId, replaces: nil, silent: false, segments: [],
                                missing: false, pausedAt: quietSince,
                                final: .init(promised: promised, after: nil))))

@@ -384,6 +384,27 @@ final class CallControllerTests: XCTestCase {
         XCTAssertEqual(overs.map(\.how), [.finished(.stopped, message: nil, code: nil)])
     }
 
+    /// Loore has promised a change: without a connection the recording asks for it.
+    func testAPromiseIsNotDroppedWithoutAConnection() async throws {
+        try start(in: 7)
+        try hear(voice: true, 1500)
+        try hear(voice: false, 1500)
+        let news = try XCTUnwrap(networks.last?.news)
+        news(.event(type: "text", data: #"{"text":"I will prepare that.","at_stop":true}"#))
+        news(.event(type: "part", data: #"{"index":0,"url":"/a.mp3","text":"I will prepare that."}"#))
+        for _ in 0..<50 { await Task.yield() }
+        time.pass(500)
+        XCTAssertTrue(call.stop())
+        time.pass(1100)
+        networks[0].isOnline = false
+        XCTAssertTrue(call.stop())
+        time.pass(5000)
+        XCTAssertEqual(overs.count, 0)
+        time.pass(8000)
+        XCTAssertEqual(overs.map(\.how), [.recording(.finalize)])
+        XCTAssertNotNil(overs.first?.parentId)
+    }
+
     /// Stop, as the answer that was waited for begins.
     func testStopAsLooreBeginsLetsItSayItsAnswer() async throws {
         try start()

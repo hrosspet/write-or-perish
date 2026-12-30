@@ -662,25 +662,55 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(turn.state, .recording)
     }
 
-    /// The press comes before the server has the end of the last conversation.
-    func testRecordAtOnceAfterStop() async throws {
+    /// Until the server has the end of the conversation there is no Record: nothing could be
+    /// recorded, and a press that is only remembered would lose what is said with it.
+    func testRecordIsThereWhenItCanRecord() async throws {
         try closing(101)
         await stopAfterAnAnswer()
+        XCTAssertTrue(turn.isHandingOver)
+        let presses = live.log.filter { $0.hasPrefix("press") }.count
         turn.start()
-        XCTAssertTrue(turn.isRecordWaiting)
-        XCTAssertEqual(turn.phase, .ready)
+        XCTAssertEqual(live.log.filter { $0.hasPrefix("press") }.count, presses)
         live.closes(101, after: 60)
-        await wait("recording") { turn.state == .recording }
-        XCTAssertFalse(turn.isRecordWaiting)
-        XCTAssertTrue(live.log.contains("press 101"))
+        XCTAssertFalse(turn.isHandingOver)
+        XCTAssertEqual(turn.phase, .ready)
 
-        // And when there was nothing to answer.
-        live.hasAnswered = true
-        turn.stop()
+        // The recording supplies the words: cancelled, or its transcription fails.
+        for fails in [false, true] {
+            backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+                {"session_id":"sid-1","streaming_status":"finalizing","content":"","chunks":[]}
+                """#)]
+            turn.cancelProcessing()
+            await stopAfterAnAnswer()
+            live.over(.recording(.finalize), parentId: 60, node: 60)
+            await wait("transcribed") { turn.state == .transcribing }
+            XCTAssertTrue(turn.isHandingOver)
+            if fails {
+                backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+                    {"session_id":"sid-1","streaming_status":"failed","content":"","chunks":[]}
+                    """#)]
+                await wait("said") { !notices.toasts.isEmpty }
+            } else {
+                turn.cancelProcessing()
+            }
+            XCTAssertEqual(turn.state, .idle)
+            XCTAssertFalse(turn.isHandingOver)
+            XCTAssertFalse(turn.isNoting)
+        }
+    }
+
+    /// The first words arrive between the tap on Record and its being carried out.
+    func testRecordInTheMomentTheClosingWordsBegin() async throws {
+        try closing(101)
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60)
+        await wait("its sound") { backend.streams[101] != nil }
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":4}"#)
+        await wait("playing") { turn.state == .playing }
         turn.start()
-        live.over(.ended(.stopped, entryId: nil, code: nil), node: 101)
         await wait("recording") { turn.state == .recording }
-        XCTAssertEqual(live.log.filter { $0 == "press 101" }.count, 2)
+        XCTAssertTrue(live.log.contains("press 101"))
+        XCTAssertFalse(turn.isClosing)
     }
 
     func testTheServerDecidesWhetherItIsTheClosingTurn() async throws {
@@ -716,6 +746,29 @@ final class VoiceLiveTests: XCTestCase {
         isActive = false
         turn.appDidEnterBackground()
         XCTAssertTrue(audio.cueOn)
+
+        // The phone is locked between two sentences.
+        isActive = true
+        turn.appDidBecomeActive()
+        await wait("its sound") { backend.streams[101] != nil }
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/a0.mp3","duration":4}"#)
+        await wait("playing") { turn.state == .playing }
+        audio.fakeQueue.waitingForChunks = true
+        turn.queueDrained()
+        XCTAssertFalse(audio.cueOn)
+        isActive = false
+        turn.appDidEnterBackground()
+        XCTAssertTrue(audio.cueOn)
+    }
+
+    func testWithTheScreenLockedNothingSoundsForWordsThatAreNotSaid() async throws {
+        try closing(101)
+        turn.appIsActive = { false }
+        await stopAfterAnAnswer()
+        live.closes(101, after: 60, aloud: false)
+        XCTAssertFalse(audio.cueOn)
+        turn.appDidEnterBackground()
+        XCTAssertFalse(audio.cueOn)
     }
 
     /// What was said last is only in the recording, and the same holds for its reply.

@@ -103,9 +103,9 @@ final class VoiceTurnController {
         let text = ProposalParser.stripProposalSections(closing?.text)
         return text.isEmpty ? nil : text
     }
-    /// Record was pressed before the last conversation's end was with the server: the next
-    /// one begins as soon as it is.
-    private(set) var isRecordWaiting = false
+    /// The end of the conversation is still on its way to the server, or its last words come
+    /// from the recording. Record is not there yet: nothing could be recorded.
+    var isHandingOver: Bool { isClosing && (state == .stopping || state == .transcribing) }
     /// Record stands where Stop was, and is there at once: the second tap of a double tap on
     /// Stop is no Record. INTRODUCED HEURISTIC (the web's): 0.6 s.
     var hasJustStopped: Bool { stoppedAt.map { Date().timeIntervalSince($0) < 0.6 } ?? false }
@@ -464,19 +464,13 @@ final class VoiceTurnController {
     /// thread is known to be too long for another reply (`newTurnRefusal`).
     func start() {
         guard !isGleaning, newTurnRefusal == nil else { return }
-        if isClosing {
-            switch state {
-            case .stopping, .transcribing:
-                isRecordWaiting = true
-                return
-            case .awaitingAudio:
-                // Its words were not said yet: they never are, and stand in the thread above
-                // what is said now.
-                resetTurn(keepQueue: false)
-                beginRecording(resume: nil)
-                return
-            default: break
-            }
+        // Loore's closing words are not waited for. Those that were not said yet never are, and
+        // stand in the thread above what is said now. They may have begun since the press.
+        if isClosing, [.awaitingAudio, .playing, .draining].contains(state) {
+            timing.endTurn()
+            resetTurn(keepQueue: false)
+            beginRecording(resume: nil)
+            return
         }
         guard state == .idle || state == .done else { return }
         beginRecording(resume: nil)
@@ -1342,22 +1336,16 @@ final class VoiceTurnController {
         timing.setTurnNode(nodeId)
         timing.mark("llm_node_known")
         guard isClosing else {
-            // Record was offered in vain: this reply is waited for.
+            // This reply is waited for.
             endClosing()
             cueOn()
             beginReply(nodeId, gen)
             return
         }
         self.isClosing = true
-        if appIsActive() { cueOff() }
+        if appIsActive() || !aloud { cueOff() }
         closing = ClosingTurn(replyId: nodeId, placeId: place, aloud: aloud)
         threadParentId = closing?.parent
-        if isRecordWaiting, newTurnRefusal == nil {
-            resetTurn(keepQueue: false)
-            beginRecording(resume: nil)
-            return
-        }
-        isRecordWaiting = false
         beginReply(nodeId, gen)
     }
 
@@ -1379,7 +1367,6 @@ final class VoiceTurnController {
     private func endClosing() {
         isClosing = false
         closing = nil
-        isRecordWaiting = false
     }
 
     private func beginReply(_ nodeId: Int, _ gen: Int) {
@@ -1448,6 +1435,7 @@ final class VoiceTurnController {
             return true
         default: closing?.take(.status(status.status, content: status.content, aloud: status.aloud))
         }
+        if closing?.plays == false, !turnHasAudio { cueOff() }
         switch status.status {
         case .completed?:
             track.completed = true
@@ -1975,7 +1963,7 @@ final class VoiceTurnController {
     private func cueOn() {
         // Nobody waits for the closing words. With the phone locked the cue keeps the app
         // running until they come, as for any reply.
-        if isClosing, appIsActive() { return }
+        if isClosing, appIsActive() || closing?.plays == false { return }
         if cueSince != nil {
             audio.startCue()
             return
@@ -2178,7 +2166,8 @@ final class VoiceTurnController {
     /// The app went to the background: the glean wait's limits pause.
     func appDidEnterBackground() {
         if gleanAccepted && gleanInactiveSince == nil { gleanInactiveSince = Date() }
-        if isClosing, !turnHasAudio, [.stopping, .transcribing, .awaitingAudio].contains(state) { cueOn() }
+        if isClosing, [.stopping, .transcribing, .awaitingAudio].contains(state)
+            || (state == .draining && audio.queue.waitingForChunks) { cueOn() }
     }
 
     /// Back in the foreground: the time away does not count against the wait,
@@ -2366,10 +2355,8 @@ final class VoiceTurnController {
 
     private func finishQuietly() {
         cueOff()
-        let goesOn = isRecordWaiting && newTurnRefusal == nil
         endClosing()
         state = .idle
-        if goesOn { return beginRecording(resume: nil) }
         audio.deactivate()
         audio.refreshNowPlaying()
     }
