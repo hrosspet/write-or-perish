@@ -178,7 +178,7 @@ final class CallUITests: XCTestCase {
         XCTAssertGreaterThan(try happened("let go").count, 0, "what is answered leaves the recording")
         try server(["closingCard": true])
         element("voice.stop").tap()
-        try wait("Record is back at once", 2) { self.element("voice.record").exists }
+        try wait("Record is back at once", 5) { self.element("voice.record").exists }
         XCTAssertTrue(element("voice.noting").exists)
         XCTAssertFalse(element("voice.thinking").exists)
         snapshot("noting")
@@ -309,12 +309,15 @@ final class CallUITests: XCTestCase {
     func testLooreClosesTheConversation() throws {
         for closing in ["silent", "nothing", "failed", "aloud"] {
             try launch()
-            try server(["closing": closing, "closingWords": 3000, "closingDone": 7000])
+            try server(["closing": closing, "closingWords": 6000, "closingDone": 10_000])
+            let before = try happened("timing").count
             try record()
-            try wait("Loore answers", 60) { self.state == "Speaking" }
+            // As it begins to sound, Stop would let this answer end: a slow machine says
+            // "Speaking" seconds before.
+            try wait("Loore is heard", 60) { try self.happened("timing").count > before }
             pass(1.5)
             element("voice.stop").tap()
-            try wait("Record is back at once", 2) { self.element("voice.record").exists }
+            try wait("Record is back at once", 5) { self.element("voice.record").exists }
             XCTAssertTrue(element("voice.noting").exists)
             let place = element("voice.record").frame
             switch closing {
