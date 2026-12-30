@@ -311,6 +311,16 @@ test('Stop with nothing new: Loore is asked to close the conversation', async ()
   expect(endCall).not.toHaveBeenCalled();
 });
 
+test('the same where Loore has no tools: the page is told', async () => {
+  await answered();
+  sendTurn.mockResolvedValue({
+    entryId: 13, replyId: 14, then: null, closing: true, aloud: true, tools: false,
+  });
+  session.stop();
+  await flush();
+  expect(over).toEqual([expect.objectContaining({ closing: true, replyId: 14, tools: false })]);
+});
+
 test('and it does not get through: the recording is closed, and nobody waits', async () => {
   await answered();
   sendTurn.mockReturnValue(new Promise(() => {}));

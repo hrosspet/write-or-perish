@@ -12,6 +12,7 @@ import {
   boundRefusalMessage, finalRefusalMessage, isNotAnnouncedChunk,
   isStartRefusal, TOO_MANY_RECORDINGS_MESSAGE, untranscribedMessage,
 } from '../utils/recordingLimits';
+import { closingOf } from '../call/closing';
 import { onPageReturn } from '../utils/pageReturn';
 import { playErrorSound } from '../utils/errorSound';
 import { RECORDING_DEVICE_KEY, TAKEN_OVER_CODE } from '../utils/recordingDevice';
@@ -675,7 +676,7 @@ export function useStreamingTranscription(options = {}) {
           // "thread_too_long" (#648): the Voice session also says it.
           warningCode: data.warning_code || null,
           // Loore closes the conversation it ran along with.
-          ...(data.closing ? { closing: true, aloud: !!data.aloud } : {}),
+          ...closingOf(data),
         });
       }
     },
@@ -760,7 +761,7 @@ export function useStreamingTranscription(options = {}) {
           userNodeId: answer.user_node_id || null,
           warning: answer.warning || null,
           warningCode: answer.warning_code || null,
-          ...(answer.closing ? { closing: true, aloud: !!answer.aloud } : {}),
+          ...closingOf(answer),
         });
       }
     };

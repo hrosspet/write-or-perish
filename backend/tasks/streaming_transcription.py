@@ -2379,7 +2379,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     from backend.utils.thread_size import (
         ThreadTooLong,
     )
-    mark = new_mark(flask_app.config, None) if closing else None
+    mark = (new_mark(flask_app.config, None, has_tools(tip_node.id, user_id))
+            if closing else None)
     try:
         llm_node, _ = create_llm_placeholder(
             tip_node.id, model, user_id, enqueue=False,

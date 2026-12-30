@@ -362,6 +362,15 @@ class TestTheClosingTurn:
             (None, None) if gave_way else (True, True))
         assert final.tts_task_status == "pending"
 
+    def test_in_a_first_reflection_loore_has_no_tools(self, st, alice):  # noqa
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        root.prompt_key = "cohort_first_reflection"
+        _db.session.commit()
+        _, total = _rest(alice, ["And then I went home."], reply, let_go=4)
+        live_call.link_recording(SESSION, call, None)
+        said = call_recording.stop_fields(_finalize(st, alice, total, reply))
+        assert said["closing"] is True and said["tools"] is False
+
     @pytest.mark.parametrize("texts", [["I was at the river."], [""]])
     def test_nothing_new_was_said(self, st, alice, texts):  # noqa: F811
         """It stands under the answer to all of it."""

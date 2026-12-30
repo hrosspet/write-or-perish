@@ -236,6 +236,17 @@ test('what follows the last live answer comes with it', async () => {
     .toEqual({ entryId: 11, replyId: 12, then: 'record' });
 });
 
+test('the closing turn, and whether Loore has tools there', async () => {
+  const closes = { entry_id: 13, reply_id: 14, closing: true, aloud: true };
+  const answer = {
+    entryId: 13, replyId: 14, then: null, closing: true, aloud: true,
+  };
+  api.post.mockResolvedValueOnce({ data: closes });
+  expect(await sendTurn({ key: 'k1', text: '' })).toEqual(answer);
+  api.post.mockResolvedValueOnce({ data: { ...closes, tools: false } });
+  expect(await sendTurn({ key: 'k2', text: '' })).toEqual({ ...answer, tools: false });
+});
+
 test('an entry the browser would not send with a closing page is sent as usual', async () => {
   // 64 KB is the most, and a Cyrillic letter is two bytes.
   await sendTurn({ key: 'k1', text: 'слово '.repeat(6500) }).catch(() => {});

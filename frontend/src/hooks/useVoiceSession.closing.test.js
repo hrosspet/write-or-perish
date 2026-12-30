@@ -302,6 +302,25 @@ test('nobody spoke for three minutes: said, and Loore closes', async () => {
   expect(session().closing.line).toBe(true);
 });
 
+test.each([[{ tools: false }, false], [{}, undefined]])(
+  'whether Loore has tools there, from either way of Stop: %j', async (more, tools) => {
+    await recording();
+    isOver({ ...CLOSED, ...more });
+    expect(session().closing).toMatchObject({ line: true });
+    expect(session().closing.tools).toBe(tools);
+    act(() => mockPoll.options.onGone());
+    act(() => session().handleStart());
+    await flush();
+    isOver({ reason: 'recording', why: 'finalize', parentId: 12 });
+    await act(async () => {
+      await mockStreamingOptions.onComplete({
+        content: 'And then', llmNodeId: 14, userNodeId: 13, closing: true, aloud: true, ...more,
+      });
+    });
+    expect(session().closing).toMatchObject({ line: true });
+    expect(session().closing.tools).toBe(tools);
+  });
+
 test('the recording supplied missing words: never "Thinking", and live ran until Stop', async () => {
   await recording();
   act(() => session().handleStop());

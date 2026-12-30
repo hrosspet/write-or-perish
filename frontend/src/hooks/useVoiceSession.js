@@ -579,6 +579,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         }
         closeConversation({
           replyId: data.llmNodeId, placeId: data.userNodeId || threadParentIdRef.current, aloud: data.aloud,
+          tools: data.tools,
         });
         // Something was kept without its words.
         if (data.warning) addToast(data.warning, 8000);
@@ -1451,7 +1452,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   };
   // The conversation is over, and Loore closes it (call/closing.js). Without a
   // *replyId* there is nothing (more) to say.
-  const closeConversation = ({ replyId, placeId, aloud }) => {
+  const closeConversation = ({
+    replyId, placeId, aloud, tools,
+  }) => {
     voiceTiming.endTurn();
     audio.stop();
     stopSilentAudio();
@@ -1463,7 +1466,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       if (onLiveOver) onLiveOver({ reason: 'closed', node: placeId || null });
       return;
     }
-    closingRef.current = createClosing({ replyId, placeId, aloud });
+    closingRef.current = createClosing({
+      replyId, placeId, aloud, tools,
+    });
     setClosing(closingRef.current.view());
     goOnUnder(replyId);
     setLlmNodeId(replyId);
@@ -1505,7 +1510,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       if (how.node) goOnUnder(how.node);
       if (how.closing) {
         if (how.entryId && onEntrySavedRef.current) onEntrySavedRef.current();
-        closeConversation({ replyId: how.replyId, placeId: how.node, aloud: how.aloud });
+        closeConversation({
+          replyId: how.replyId, placeId: how.node, aloud: how.aloud, tools: how.tools,
+        });
         if (how.why === 'quiet') addToast(NOBODY_SPOKE_TEXT, 8000);
         return;
       }

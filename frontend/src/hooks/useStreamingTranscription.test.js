@@ -342,6 +342,22 @@ describe('finalizing poll on a return to the page (#374)', () => {
     }));
   });
 
+  test.each([[{ tools: false }], [{}]])(
+    'the closing turn, and whether Loore has tools there: %j', async (more) => {
+      mockGet.mockImplementation(() => Promise.resolve({
+        data: {
+          streaming_status: 'completed', content: 'Good.', llm_node_id: 14, closing: true, aloud: true, ...more,
+        },
+      }));
+      const onComplete = jest.fn();
+      await startFinalizing({ onComplete });
+      act(() => becomeVisible());
+      await settle();
+      const [said] = onComplete.mock.calls[0];
+      expect(said).toMatchObject({ llmNodeId: 14, closing: true, aloud: true });
+      expect(said.tools).toBe(more.tools);
+    });
+
   test('being shown again, a cache restore and going online each check at once', async () => {
     mockGet.mockImplementation(() => Promise.resolve(processingAnswer()));
     await startFinalizing();

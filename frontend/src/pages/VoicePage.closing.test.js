@@ -38,7 +38,7 @@ import {
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import VoicePage from './VoicePage';
-import { NOTING_TEXT } from '../call/closing';
+import { CLOSING_TEXT, NOTING_TEXT, createClosing } from '../call/closing';
 
 const TEXT = 'Then sleep on it tonight.\n\n### New Tasks\n- Post the letter';
 let rerender;
@@ -70,6 +70,17 @@ test('Record is there at once, with one quiet line in place of the question', as
   fireEvent.click(record);
   expect(mockSession.handleContinue).toHaveBeenCalled();
   expect(mockSession.handleStart).not.toHaveBeenCalled();
+});
+
+test('the line says what is true: without tools nothing is noted down', async () => {
+  const start = { replyId: 14, aloud: true };
+  await show({ closing: createClosing(start).view() });
+  expect(screen.getByRole('status')).toHaveTextContent('Loore is noting this down.');
+  await show({ closing: createClosing({ ...start, tools: false }).view() });
+  expect(screen.getByRole('status')).toHaveTextContent('Loore is closing the reflection.');
+  expect(screen.queryByText(NOTING_TEXT)).toBeNull();
+  await show({ closing: { ...createClosing({ ...start, tools: false }).view(), line: false, text: 'Good.' } });
+  expect(screen.queryByText(CLOSING_TEXT)).toBeNull();
 });
 
 test('its words, and its proposal as a card, also while they are read aloud', async () => {

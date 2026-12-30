@@ -20,7 +20,8 @@ from backend.utils.live_call import (
     CALL_MARKER, alive_place, call_key, call_mark, call_of_reply, last_said,
     remember_words, remove_reply, replace_text, reply_nodes,
 )
-from backend.utils.live_call_closing import new_mark, place_below
+from backend.utils.live_call_closing import (
+    has_tools, new_mark, place_below)
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +240,8 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
     waiting = waiting_in_thread(user.id, tip, going_on=True)
     if waiting:
         return None, _answer(approval_pending_response(waiting))
-    mark = new_mark(current_app.config, call.id) if closing else None
+    mark = (new_mark(current_app.config, call.id, has_tools(tip.id, user.id))
+            if closing else None)
     try:
         reply, _ = create_llm_placeholder(
             tip.id, voice_turn_model(tip, user), user.id,

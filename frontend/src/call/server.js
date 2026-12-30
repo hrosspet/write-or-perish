@@ -1,6 +1,7 @@
 // What a live call asks of Loore's server (docs/LIVE-CALL.md, "Server").
 
 import api from '../api';
+import { closingOf } from './closing';
 import { RULES } from './engine';
 
 const BASE = process.env.REACT_APP_BACKEND_URL || '';
@@ -117,7 +118,7 @@ export const refusalOf = (error) => {
  *   onTrouble()   a try has failed, another follows
  *   isTaken()     whether something else has its words now
  * Resolves to {entryId, replyId, then}, to Stop also with {closing, aloud,
- * code} (engine.js, "answered"), or {refused: true, entryId, message, code,
+ * tools, code} (engine.js, "answered"; closing.js), or {refused: true, entryId, message, code,
  * ends}.
  */
 export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => false } = {}) {
@@ -130,7 +131,7 @@ export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => fal
         entryId: data.entry_id,
         replyId: data.reply_id,
         then: data.then || null,
-        ...(data.closing ? { closing: true, aloud: !!data.aloud } : {}),
+        ...closingOf(data),
         ...(data.code ? { code: data.code } : {}),
       };
     } catch (error) {

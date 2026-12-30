@@ -38,7 +38,7 @@ from backend.utils.llm_stream import ReplyStream
 logger = logging.getLogger(__name__)
 
 # The mark on the node of a closing turn (Node.tool_calls_meta; no page shows
-# an entry whose name begins with "_"): {"call", "aloud"}.
+# an entry whose name begins with "_"): {"call", "aloud", "tools"}.
 CLOSING_MARKER = "_closing"
 # Peter, 30 December 2026.
 CLOSING_EFFORT = "medium"
@@ -53,11 +53,13 @@ def closing_effort(config, model_id):
     return CLOSING_EFFORT if model.get("lowest_effort") else None
 
 
-def new_mark(config, call_id):
+def new_mark(config, call_id, tools=True):
     """The mark of a closing turn that is about to be made. *aloud*: its
-    words are to be spoken (LIVE_CALL_END_ALOUD)."""
+    words are to be spoken (LIVE_CALL_END_ALOUD). *tools* (has_tools) is in it
+    only when there are none: then it notes nothing down."""
     return {"name": CLOSING_MARKER, "call": call_id,
-            "aloud": bool(config.get("LIVE_CALL_END_ALOUD", True))}
+            "aloud": bool(config.get("LIVE_CALL_END_ALOUD", True)),
+            **({} if tools else {"tools": False})}
 
 
 def closing_mark(node):
@@ -78,11 +80,13 @@ def closing_mark(node):
 
 
 def closing_fields(node):
-    """What an app is told of the reply to Stop: {"closing", "aloud"}."""
+    """What an app is told of the reply to Stop: {"closing", "aloud"}, and
+    "tools": False where Loore has none (a first reflection)."""
     mark = closing_mark(node)
     if mark is None:
         return {"closing": False}
-    return {"closing": True, "aloud": bool(mark.get("aloud"))}
+    return {"closing": True, "aloud": bool(mark.get("aloud")),
+            **({"tools": False} if mark.get("tools") is False else {})}
 
 
 def has_words(node):

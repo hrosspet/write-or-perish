@@ -115,6 +115,7 @@ export function createSession({
   let sinceTurn = Promise.resolve(0);
   let lettingGo = Promise.resolve();
   let finalKey = null; // of the turn that Stop sent
+  let hasTools = true; // whether Loore has any in the closing turn (closing.js)
   let interrupting = Promise.resolve(); // the server learns where Loore was
 
   const queue = [];
@@ -252,6 +253,7 @@ export function createSession({
       return;
     }
     timing.answered(key, answer.replyId);
+    if (answer.tools === false) hasTools = false;
     dispatch({ type: 'answered', key, ...answer });
   }
 
@@ -546,7 +548,7 @@ export function createSession({
     if (how.why === 'finalize') {
       await within(Promise.all([stopped, last]), LET_GO_WITHIN_MS);
     }
-    onOver({ ...how, node });
+    onOver({ ...how, node, ...(hasTools ? {} : { tools: false }) });
   }
 
   async function finish(command) {

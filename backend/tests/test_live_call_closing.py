@@ -16,7 +16,8 @@ from backend.tests.test_live_call_stop import (  # noqa: F401 (fixture)
 from backend.extensions import db as _db
 from backend.models import Draft, Node
 from backend.utils import call_recording, live_call, live_call_closing
-from backend.utils.live_call_closing import below_closing, closing_mark
+from backend.utils.live_call_closing import (
+    below_closing, closing_fields, closing_mark)
 from backend.utils.live_call_text import (
     ClosingGate, closing_text, end_note, says_nothing)
 
@@ -45,6 +46,7 @@ class TestWhichReply:
         status, body = _stop(call_app, alice, started, "Good. I'm glad.",
                              parent_id=reply.id)
         assert status == 200 and body["closing"] and body["aloud"]
+        assert "tools" not in body
         closing = _db.session.get(Node, body["reply_id"])
         assert closing.parent_id == body["entry_id"]
         assert closing_mark(closing)["call"]
@@ -52,6 +54,19 @@ class TestWhichReply:
         assert closing.tts_task_status == "pending"
         args, kwargs = _task(task_mod)
         assert kwargs == {"source_mode": "voice", "closing": True}
+
+    def test_a_first_reflection_has_no_tools(self, call_app, alice):  # noqa
+        """The page doesn't say then that Loore notes something down."""
+        started, entry, reply = _answered(call_app, alice)
+        _db.session.get(
+            Node, entry.parent_id).prompt_key = "cohort_first_reflection"
+        _db.session.commit()
+        _, body = _stop(call_app, alice, started, "Good. I'm glad.",
+                        parent_id=reply.id)
+        assert body["closing"] is True and body["tools"] is False
+        closing = _db.session.get(Node, body["reply_id"])
+        assert closing_fields(closing) == {
+            "closing": True, "aloud": True, "tools": False}
 
     def test_nothing_new_was_said(self, call_app, alice, task_mod):  # noqa
         started, _, reply = _answered(call_app, alice)
