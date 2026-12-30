@@ -298,6 +298,33 @@ test('Stop pressed right after a failure ends also when no stop event comes', as
   expect(hook.result.current.status).toBe('recorded');
 });
 
+test.each([['its last audio comes', true], ['nothing comes any more', false]])(
+  'after a failure a live conversation stops it, then the recording does, and both end: %s', async (_, comes) => {
+    await start();
+    await speak(20);
+    const rec = last();
+    await act(async () => { rec.end(); rec.onerror({ error: new Error('capture failed') }); });
+    const ended = [];
+    await act(async () => {
+      ['conversation', 'recording'].forEach((who) => {
+        hook.result.current.stopRecording().then(() => { ended.push(who); });
+      });
+    });
+    expect(ended).toEqual([]);
+    if (comes) {
+      await act(async () => { rec.hand(); });
+      await act(async () => { rec.onstop(); });
+    }
+    await speak(2);
+    expect(ended).toEqual(['conversation', 'recording']);
+    expect(hook.result.current.status).toBe('recorded');
+    // Once more, when it is long over.
+    let again = false;
+    await act(async () => { hook.result.current.stopRecording().then(() => { again = true; }); });
+    expect(again).toBe(true);
+    expect(recorders).toHaveLength(1);
+  });
+
 test('an error without a stop event: replaced all the same', async () => {
   await start();
   await speak(20);
