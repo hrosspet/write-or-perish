@@ -286,14 +286,14 @@ export function useStreamingTranscription(options = {}) {
     addToast(gapMessage(seconds), 10000);
   }, [addToast]);
 
+  // Asked for each time, not shared: the recorder lets the second one wait for
+  // the first, and stops what was started in between (another microphone).
   const stopRecorder = useCallback(() => {
-    if (!stoppingRef.current) {
-      const stopping = stopMediaRecorderRef.current().finally(() => {
-        stoppingRef.current = null;
-      });
-      stoppingRef.current = stopping;
-    }
-    return stoppingRef.current;
+    const stopping = stopMediaRecorderRef.current().finally(() => {
+      if (stoppingRef.current === stopping) stoppingRef.current = null;
+    });
+    stoppingRef.current = stopping;
+    return stopping;
   }, []);
 
   // This screen lets go of its recording without a Stop. What the recorder
