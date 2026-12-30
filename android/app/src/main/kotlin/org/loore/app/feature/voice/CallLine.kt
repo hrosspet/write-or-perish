@@ -33,6 +33,7 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreColors
 import org.loore.core.call.CallPicture
 import org.loore.core.call.CallWave
+import org.loore.core.call.LineSound
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -57,7 +58,7 @@ internal fun isStill(): Boolean {
  * line gets thicker with the voice. The screen says all of this in words.
  */
 @Composable
-fun CallLine(wave: CallWave?, state: CallPicture.State, height: Dp, still: Boolean = isStill()) {
+fun CallLine(wave: LineSound?, state: CallPicture.State, height: Dp, still: Boolean = isStill()) {
     val c = Loore.colors
     val pen = remember(wave) { CallLinePen() }
     var frame by remember { mutableLongStateOf(0L) }
@@ -93,7 +94,7 @@ private class CallLinePen {
         val points = ArrayList<Offset>()
     }
 
-    fun DrawScope.draw(wave: CallWave, state: CallPicture.State, c: LooreColors, glow: Float, still: Boolean) {
+    fun DrawScope.draw(wave: LineSound, state: CallPicture.State, c: LooreColors, glow: Float, still: Boolean) {
         val time = wave.now
         val y = size.height * ECG_REST
         val most = size.height * ECG_REST * 0.95f
@@ -139,7 +140,7 @@ private class CallLinePen {
     }
 
     /** How loud it is now, and who. */
-    private fun listen(wave: CallWave, now: Long) {
+    private fun listen(wave: LineSound, now: Long) {
         var loudest = 0f
         var who: CallWave.Who? = null
         for (i in 0 until 10) {
@@ -158,7 +159,7 @@ private class CallLinePen {
      * Stretches of one voice, and the rest between them. Between two points the
      * line moves on evenly.
      */
-    private fun DrawScope.runs(wave: CallWave, time: Double, end: Float, y: Float, most: Float): List<Run> {
+    private fun DrawScope.runs(wave: LineSound, time: Double, end: Float, y: Float, most: Float): List<Run> {
         val exact = (time - DELAY) / CallWave.POINT_MS
         val step = (SPEED * CallWave.POINT_MS).toFloat().dp.toPx()
         val newest = floor(exact).toLong()

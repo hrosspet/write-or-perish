@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.OkHttpClient
 import org.loore.core.audio.QueueEngine
 import org.loore.core.audio.QueueEngineEvent
+import org.loore.core.call.ReplyWave
 
 /**
  * The queue's engine on Android (design §3.15): one ExoPlayer whose
@@ -131,6 +132,11 @@ class ExoQueueEngine(context: Context, client: OkHttpClient) : QueueEngine {
         val d = player.duration
         if (d != C.TIME_UNSET && d > 0) listener?.event(QueueEngineEvent.Duration(lastIndex, d / 1000.0))
         return lastIndex to lastPosition / 1000.0
+    }
+
+    override fun sounding(): ReplyWave.Sounding? {
+        if (!player.isPlaying) return null
+        return ReplyWave.Sounding(player.currentMediaItemIndex, player.currentPosition.toDouble(), player.playbackParameters.speed)
     }
 
     fun release() = player.release()

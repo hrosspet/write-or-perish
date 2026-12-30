@@ -4,6 +4,20 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
+/** What the line is drawn from: a live conversation's sound ([CallWave]), or a reply's that is played ([ReplyWave]). */
+interface LineSound {
+    val now: Double
+
+    /** When the line was first drawn: a screen drawn anew (turned on its side) goes on with it. */
+    fun shownAt(): Double
+
+    /** Takes what sounded since the last look; the moment of now. */
+    fun look(): Long
+
+    /** The point of a moment. */
+    fun point(moment: Long): CallWave.Point
+}
+
 /**
  * The line on the call's screen is the sound itself: the samples of whoever
  * speaks, as they were spoken, newest at the right (the web's `call/wave.js`).
@@ -11,7 +25,7 @@ import kotlin.math.roundToInt
  * highest and the lowest sample of that time, as sound swings. Nothing is drawn
  * here (`CallLine`).
  */
-class CallWave(private val time: CallTime) {
+class CallWave(private val time: CallTime) : LineSound {
     enum class Who { YOU, LOORE }
 
     data class Point(val who: Who?, val value: Float)
@@ -42,12 +56,11 @@ class CallWave(private val time: CallTime) {
     /** Loore's voice as it left the phone: its last samples, at 24 kHz. */
     var latest: ((Int) -> FloatArray)? = null
 
-    val now: Double get() = time.now
+    override val now: Double get() = time.now
 
     private var shown: Double? = null
 
-    /** When the line was first drawn: a screen drawn anew (turned on its side) goes on with it. */
-    fun shownAt(): Double = shown ?: time.now.also { shown = it }
+    override fun shownAt(): Double = shown ?: time.now.also { shown = it }
 
     private fun moment(time: Double): Long = floor(time / POINT_MS).toLong()
     private fun slot(at: Long): Int = Math.floorMod(at, POINTS)
@@ -89,7 +102,7 @@ class CallWave(private val time: CallTime) {
     }
 
     /** What Loore's voice did since the last look, from the player. */
-    fun look(): Long {
+    override fun look(): Long {
         val now = moment(time.now)
         latest?.let { latest ->
             val samples = latest(4096)
@@ -107,8 +120,7 @@ class CallWave(private val time: CallTime) {
         return now
     }
 
-    /** The point of a moment. */
-    fun point(moment: Long): Point {
+    override fun point(moment: Long): Point {
         val slot = slot(moment)
         if (youAt[slot] == moment && speaks[slot]) return Point(Who.YOU, you[slot])
         if (looreAt[slot] == moment && abs(loore[slot]) > SILENT) return Point(Who.LOORE, loore[slot])

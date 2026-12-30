@@ -422,10 +422,8 @@ private fun ProcessingPhase(model: VoiceScreenModel) {
 private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot, onLink: (String) -> Unit) {
     val c = Loore.colors
     val turn = state.turn
-    val playing = state.player.playing
     ClosingTurn(turn, onLink)
-    EcgView(active = playing, showScanline = false, dim = !playing)
-    WaveformBars(animated = playing, modifier = Modifier.padding(bottom = 24.dp))
+    PlaybackPicture(state.player, model.player, state.atEnd)
     PlayerControls(state, model.player)
     ChapterList(state, model.player)
     val content = turn.replyContent

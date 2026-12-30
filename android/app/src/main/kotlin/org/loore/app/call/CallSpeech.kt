@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import org.loore.core.call.CallPcm
 import org.loore.core.call.CallVoice
+import org.loore.core.call.ReplyWave
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -18,11 +19,30 @@ object CallSpeech {
     /** Null when it isn't sound this phone knows. Not on the main thread. */
     fun samples(file: ByteArray): FloatArray? {
         CallPcm.samplesOfWav(file)?.let { samples -> return FloatArray(samples.size) { samples[it] / 32768f } }
-        return try {
-            decode(file)
-        } catch (_: Exception) {
-            null
+        val pieces = ArrayList<FloatArray>()
+        val rate = decoded(file) { piece, _ -> pieces += piece } ?: return null
+        val all = FloatArray(pieces.sumOf { it.size })
+        var at = 0
+        for (piece in pieces) {
+            piece.copyInto(all, at)
+            at += piece.size
         }
+        return CallPcm.resampled(all, rate)
+    }
+
+    /** What the line of a played reply is drawn from; the sound itself isn't kept, however long it is. */
+    fun points(file: ByteArray): FloatArray? {
+        CallPcm.samplesOfWav(file)?.let { samples -> return ReplyWave.pointsOf(FloatArray(samples.size) { samples[it] / 32768f }) }
+        var points: ReplyWave.Points? = null
+        decoded(file) { piece, rate -> (points ?: ReplyWave.Points(rate).also { points = it }).add(piece) } ?: return null
+        return points?.all()
+    }
+
+    /** The sound in pieces of one channel, with their rate; the rate, or null when it isn't sound this phone knows. */
+    private fun decoded(file: ByteArray, each: (FloatArray, Int) -> Unit): Int? = try {
+        decode(file, each)
+    } catch (_: Exception) {
+        null
     }
 
     private class InMemory(private val file: ByteArray) : MediaDataSource() {
@@ -36,7 +56,7 @@ object CallSpeech {
         }
     }
 
-    private fun decode(file: ByteArray): FloatArray? {
+    private fun decode(file: ByteArray, each: (FloatArray, Int) -> Unit): Int? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -46,7 +66,7 @@ object CallSpeech {
             codec = MediaCodec.createDecoderByType(mime(extractor, number))
             codec.configure(extractor.getTrackFormat(number), null, null, 0)
             codec.start()
-            return run(extractor, codec)
+            return run(extractor, codec, each)
         } finally {
             codec?.release()
             extractor.release()
@@ -56,8 +76,7 @@ object CallSpeech {
     private fun mime(extractor: MediaExtractor, number: Int) =
         extractor.getTrackFormat(number).getString(MediaFormat.KEY_MIME) ?: ""
 
-    private fun run(extractor: MediaExtractor, codec: MediaCodec): FloatArray {
-        val pieces = ArrayList<FloatArray>()
+    private fun run(extractor: MediaExtractor, codec: MediaCodec, each: (FloatArray, Int) -> Unit): Int {
         val info = MediaCodec.BufferInfo()
         var rate = CallVoice.RATE
         var channels = 1
@@ -88,18 +107,12 @@ object CallSpeech {
             if (from < 0) continue
             codec.getOutputBuffer(from)?.let { out ->
                 out.position(info.offset).limit(info.offset + info.size)
-                pieces += oneChannel(out, channels, isFloat)
+                each(oneChannel(out, channels, isFloat), rate)
             }
             codec.releaseOutputBuffer(from, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
         }
-        val all = FloatArray(pieces.sumOf { it.size })
-        var at = 0
-        for (piece in pieces) {
-            piece.copyInto(all, at)
-            at += piece.size
-        }
-        return CallPcm.resampled(all, rate)
+        return rate
     }
 
     private fun oneChannel(out: ByteBuffer, channels: Int, isFloat: Boolean): FloatArray {

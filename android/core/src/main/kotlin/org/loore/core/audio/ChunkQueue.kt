@@ -3,6 +3,7 @@ package org.loore.core.audio
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.loore.core.call.ReplyWave
 
 /**
  * The media engine under the queue: on Android one ExoPlayer whose playlist
@@ -30,6 +31,9 @@ interface QueueEngine {
 
     /** The entry playing and the seconds into it, or null. */
     fun position(): Pair<Int, Double>?
+
+    /** What sounds at this moment; null: nothing does (paused, or loading). Only read, as often as the screen is drawn. */
+    fun sounding(): ReplyWave.Sounding? = null
 }
 
 sealed interface QueueEngineEvent {
@@ -133,6 +137,9 @@ class ChunkQueue(
         private set
     var rate = 1f
         private set
+
+    /** The sound of what is played here, for the line on the Voice screen; the app sets it. */
+    var wave: ReplyWave? = null
 
     /** More chunks will be appended (the pulsing dot). Turning it off while waiting finishes the queue. */
     var generatingTTS: Boolean = false

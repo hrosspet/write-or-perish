@@ -37,7 +37,9 @@ import org.loore.core.audio.ThinkingCueLevel
 import org.loore.core.audio.VoiceActivityState
 import org.loore.core.audio.VoiceRecorder
 import org.loore.core.call.CallController
+import org.loore.core.call.CallLoaded
 import org.loore.core.call.LiveCallNetwork
+import org.loore.core.call.ReplyWave
 import org.loore.core.nav.AppRoute
 import org.loore.core.voice.LiveVoiceBackend
 import org.loore.core.voice.LiveWord
@@ -127,6 +129,30 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     val hasVoice: Boolean get() = controller != null
 
     private val callTime = MainCallTime()
+
+    /**
+     * The sound of the reply that plays, for its line on the Voice screen. Each file is
+     * read a second time (the player keeps none); what plays knows nothing of it.
+     */
+    private val replyWave = ReplyWave(
+        callTime, files = { player.entries.map { it.url } }, isOn = { app.capabilities.liveCall }, sounding = engine::sounding,
+        read = { file, done -> readPoints(file, isAgain = false, done) },
+    ).also { player.wave = it }
+    private var pointsNetwork: LiveCallNetwork? = null
+
+    private fun readPoints(file: String, isAgain: Boolean, done: (FloatArray?) -> Unit) {
+        val network = pointsNetwork ?: LiveCallNetwork(
+            container.api, { emptyList() }, CallSpeech::points, callTime::onThread,
+        ).also { pointsNetwork = it }
+        // As a path: only then the request carries the sign-in.
+        network.loadSound(file.removePrefix(container.api.origin.trimEnd('/'))) { loaded ->
+            when (loaded) {
+                is CallLoaded.Samples -> done(loaded.samples)
+                is CallLoaded.Failed ->
+                    if (loaded.mayPass && !isAgain) callTime.after(1000.0) { readPoints(file, isAgain = true, done) } else done(null)
+            }
+        }
+    }
 
     /** The live conversation of the Voice recordings (`docs/LIVE-CALL.md`, "Android"), made with the first of them. */
     val call: CallController by lazy {
@@ -366,6 +392,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         dictationCopies(context).deleteRecursively()
         listen.reset()
         player.close()
+        pointsNetwork?.close()
+        pointsNetwork = null
+        replyWave.forget()
         File(context.cacheDir, "listen").deleteRecursively()
         AudioService.stop(context)
         routing.endRecording()
