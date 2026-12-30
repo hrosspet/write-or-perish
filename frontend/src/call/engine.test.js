@@ -1131,6 +1131,24 @@ describe('three dropped replies in one entry', () => {
   });
 });
 
+// Stop, and nothing is unanswered: one turn without words asks for Loore's
+// closing turn, and with its answer the conversation is over.
+const closes = (c, why = 'stopped') => {
+  const { key, ...turn } = c.last('turn');
+  expect(turn).toMatchObject({
+    text: '', final: true, segments: [], replaces: null, after: null, missing: false,
+  });
+  expect([c.count('finish'), c.count('over')]).toEqual([0, 0]);
+  expect(c.state()).toBe('ending');
+  expect(c.send('answered', {
+    key, entryId: null, replyId: 99, then: null, closing: true, aloud: true,
+  })).toEqual([{
+    type: 'over', reason: 'answered', replyId: 99, entryId: null, closing: true, aloud: true, why,
+  }]);
+  expect(c.state()).toBe('ended');
+};
+const spoken = (c) => c.turns().filter((turn) => turn.text);
+
 describe('silence', () => {
   test('after 3 minutes without a word the call ends by itself', () => {
     const c = untilSpeaking();
@@ -1139,9 +1157,8 @@ describe('silence', () => {
     c.wait(179000);
     expect(c.count('finish')).toBe(0);
     c.wait(1100);
-    expect(c.last('finish')).toMatchObject({ reason: 'quiet', text: null, unheard: false });
-    expect(c.state()).toBe('ended');
-    expect(c.view().over).toMatchObject({ reason: 'quiet' });
+    closes(c, 'quiet');
+    expect(c.view().over).toMatchObject({ closing: true, why: 'quiet' });
   });
 
   test('not one word was heard in them: that is Stop, and the recording is written down', () => {
@@ -1161,8 +1178,8 @@ describe('silence', () => {
     c.send('heard', { replyId: 12, index: 0 });
     c.wait(170000);
     c.noise();
-    c.wait(11000);
-    expect(c.last('finish')).toMatchObject({ reason: 'quiet' });
+    for (let ms = 0; ms < 11000 && !c.last('turn').final; ms += 100) c.wait(100);
+    closes(c, 'quiet');
   });
 });
 
@@ -1201,16 +1218,17 @@ describe('Stop', () => {
     expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
   });
 
-  test('while Loore speaks: it is silent, the server learns what was heard, nothing else', () => {
+  test('while Loore speaks: it is silent, the server learns what was heard, and closes', () => {
     const c = untilSpeaking();
     const commands = c.send('stop');
     expect(commands.map((x) => x.type)).toEqual([
-      'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
+      'silence', 'unfollow', 'stop', 'recording', 'passed', 'turn',
     ]);
     expect(c.last('stop').ended).toBe(true); // not a voice: the button
     expect(c.last('stop').heard).toBeGreaterThan(0);
     expect(c.last('passed')).toMatchObject({ entryId: 11, parentId: 12, clean: false });
-    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null, missing: false });
+    expect(c.last('turn')).toMatchObject({ parentId: 12 });
+    closes(c);
     expect(c.view().node).toBe(12);
   });
 
@@ -1244,12 +1262,10 @@ describe('Stop', () => {
       expect(c.count('finish')).toBe(0);
       c.send('done', { replyId: 12 });
       c.send('heard', { replyId: 12, index: 1 });
-      expect(c.turns()).toHaveLength(1);
+      expect(spoken(c)).toHaveLength(1);
       expect(['silence', 'stop', 'over'].map(c.count)).toEqual([0, 0, 0]);
       expect(c.last('passed')).toMatchObject({ entryId: 11, parentId: 12 });
-      expect(c.last('finish')).toMatchObject({
-        reason: 'stopped', text: null, missing: false, unheard: false,
-      });
+      closes(c);
       expect(c.view()).toMatchObject({ state: 'ended', node: 12 });
       expect(c.view().last).toBeUndefined();
     });
@@ -1267,14 +1283,14 @@ describe('Stop', () => {
       expect(c.send('stop')).toEqual([{ type: 'deaf' }]);
       c.send('sounding', { replyId: 12 });
       heard(c);
-      expect(c.last('finish')).toMatchObject({ reason: 'stopped' });
-      expect(c.turns()).toHaveLength(1);
+      closes(c);
+      expect(spoken(c)).toHaveLength(1);
     });
 
     test('from one second on it means silence, as ever', () => {
       const c = untilStop(RULES.STOP_HEARD_MS);
       expect(c.send('stop').map((x) => x.type)).toEqual([
-        'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
+        'silence', 'unfollow', 'stop', 'recording', 'passed', 'turn',
       ]);
     });
 
@@ -1285,7 +1301,7 @@ describe('Stop', () => {
       expect(c.send('stop')).toEqual([]);
       c.wait(700);
       expect(c.send('stop').map((x) => x.type)).toEqual([
-        'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
+        'silence', 'unfollow', 'stop', 'recording', 'passed', 'turn',
       ]);
       expect(c.last('stop').ended).toBe(true);
       // Also when no sound ever came.
@@ -1297,7 +1313,7 @@ describe('Stop', () => {
       d.send('stop');
       d.wait(1100);
       d.send('stop');
-      expect(d.last('finish')).toMatchObject({ reason: 'stopped' });
+      closes(d);
     });
 
     test('a change that Loore promised is prepared after it', () => {
@@ -1341,8 +1357,8 @@ describe('Stop', () => {
       expect(['silence', 'stop'].map(d.count)).toEqual([0, 0]);
       heard(d);
       d.wait(100);
-      expect(d.turns()).toHaveLength(1);
-      expect(d.last('finish')).toMatchObject({ reason: 'stopped' });
+      expect(spoken(d)).toHaveLength(1);
+      closes(d);
     });
 
     test('a cough had made it quieter: it is loud again', () => {
@@ -1369,8 +1385,7 @@ describe('Stop', () => {
       d.send('stop');
       d.wait(2000);
       d.send('plain', { why: 'hidden', atOnce: true });
-      expect(d.count('over')).toBe(0);
-      expect(d.last('finish')).toMatchObject({ reason: 'stopped' });
+      closes(d);
     });
 
     test('it breaks off: what there is of it was heard, and the call ends', () => {
@@ -1378,7 +1393,7 @@ describe('Stop', () => {
       c.send('stop');
       c.send('failed', { replyId: 12, error: 'x' });
       c.send('heard', { replyId: 12, index: 0 });
-      expect(c.last('finish')).toMatchObject({ reason: 'stopped' });
+      closes(c);
     });
   });
 
@@ -1410,14 +1425,64 @@ describe('Stop', () => {
     return c;
   };
 
-  test('after an answer, with nothing or only "um" said since, or a cough: silent', () => {
+  test('after an answer, with nothing or only "um" said since, or a cough: it is closed', () => {
     [() => {}, (c) => c.say('Um', { pause: 500 }), (c) => c.noise(400)].forEach((then) => {
       const c = heardAll();
       then(c);
       c.send('stop');
-      expect(c.turns()).toHaveLength(1);
-      expect(c.count('over')).toBe(0);
-      expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null, unheard: false });
+      expect(spoken(c)).toHaveLength(1);
+      closes(c);
+    });
+  });
+
+  test('closed, and the server has nothing to say or leaves it out: it is over', () => {
+    [{ entryId: null, replyId: null }, { entryId: null, replyId: null, closing: true, code: 'x' }]
+      .forEach((answer) => {
+        const c = heardAll();
+        c.send('stop');
+        expect(c.send('answered', { key: c.last('turn').key, ...answer })).toEqual([{
+          type: 'over', reason: 'stopped', entryId: null, ...(answer.code ? { code: 'x' } : {}),
+        }]);
+      });
+  });
+
+  test('closed on a slow line, or refused: nothing of theirs is on its way, so they do not wait', () => {
+    const c = heardAll();
+    c.send('stop');
+    const { key } = c.last('turn');
+    c.send('trouble', { key });
+    c.wait(RULES.ENDING_MS - 100);
+    expect(c.count('finish')).toBe(0);
+    c.wait(200);
+    expect(c.last('finish')).toMatchObject({
+      reason: 'stopped', text: null, missing: false, unheard: false, parentId: 12,
+    });
+    expect(c.send('answered', { key, entryId: null, replyId: 99, closing: true })).toEqual([]);
+    const d = heardAll();
+    d.send('stop');
+    d.send('refused', { key: d.last('turn').key, message: 'x', ends: true });
+    expect(d.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+    expect(d.count('over')).toBe(0);
+  });
+
+  test('pressed twice it is one Stop', () => {
+    const c = heardAll();
+    c.send('stop');
+    expect(c.send('stop')).toEqual([]);
+    closes(c);
+    expect(c.send('stop')).toEqual([]);
+  });
+
+  test('words after an answer: saved, and the conversation is closed', () => {
+    const c = heardAll();
+    c.say('Good night');
+    c.send('stop');
+    expect(c.last('turn')).toMatchObject({ text: 'Good night', final: true, parentId: 12 });
+    c.send('answered', {
+      key: c.last('turn').key, entryId: 21, replyId: 22, closing: true, aloud: false,
+    });
+    expect(c.last('over')).toEqual({
+      type: 'over', reason: 'answered', replyId: 22, entryId: 21, closing: true, aloud: false, why: 'stopped',
     });
   });
 
@@ -1470,15 +1535,14 @@ describe('Stop', () => {
     expect(d.last('over')).toMatchObject({ reason: 'recording', why: 'finalize', parentId: 12 });
   });
 
-  test('over Loore\'s voice, and told of in time: no word, silent; a word, answered', () => {
+  test('over Loore\'s voice, and told of in time: no word, closed; a word, answered', () => {
     const c = untilSpeaking();
     shortSound(c);
     c.send('stop');
     c.wait(300);
     c.words(2, '', { final: true });
     c.wait(100);
-    expect(c.count('over')).toBe(0);
-    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+    closes(c);
     const d = untilSpeaking();
     shortSound(d);
     d.send('stop');
@@ -1504,8 +1568,7 @@ describe('Stop', () => {
     c.wait(500);
     c.send('stop');
     c.wait(RULES.ENDING_MS + 100);
-    expect(c.count('over')).toBe(0);
-    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+    closes(c);
   });
 
   test('and so it is when only a part of what was said has words', () => {
@@ -1676,12 +1739,12 @@ describe('a change they ask for is prepared at Stop', () => {
     expect(c.last('turn')).toMatchObject({ final: true, promised: true });
   });
 
-  test('there is none to prepare: said so', () => {
+  test('it is refused: they are done all the same', () => {
     const c = promise();
     c.send('heard', { replyId: 12, index: 0 });
     c.send('stop');
     c.send('refused', { key: c.last('turn').key, message: 'Limit reached.', ends: true });
-    expect(c.last('over')).toMatchObject({ reason: 'refused', message: 'Limit reached.' });
+    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null });
   });
 });
 
@@ -1695,7 +1758,7 @@ describe('the recording goes on alone', () => {
     expect(commands).toEqual([
       { type: 'unfollow', replyId: 12 },
       {
-        type: 'over', reason: 'recording', why: 'until-stop', parentId: null,
+        type: 'over', reason: 'recording', why: 'until-stop', gaveWay: true, parentId: null,
       },
     ]);
     expect(c.wait(RULES.NOBODY_SPOKE_MS * 2)).toEqual([]);
@@ -2245,7 +2308,7 @@ describe('the start is not answered yet', () => {
   test('no answer in time: the recording goes on alone, and says why', () => {
     const c = untilStarted([[8000, 11000]]);
     expect(c.send('plain', { why: 'slow', atOnce: true })).toEqual([
-      { type: 'over', reason: 'recording', why: 'slow', parentId: 5 }]);
+      { type: 'over', reason: 'recording', why: 'slow', parentId: 5, gaveWay: true }]);
     starts(c);
     expect(c.wait(5000)).toEqual([]);
   });
@@ -2397,7 +2460,7 @@ describe('the sound is behind', () => {
     expect(c.count('over')).toBe(0);
     slowly(c, 50, RULES.BEHIND_TOO_FAR_MS);
     expect(c.last('over')).toEqual({
-      type: 'over', reason: 'recording', why: 'slow', parentId: 5,
+      type: 'over', reason: 'recording', why: 'slow', parentId: 5, gaveWay: true,
     });
     // The turn that was on its way is answered after all: nobody hears it.
     expect(c.answer(11, 12)).toEqual([{ type: 'stop', replyId: 12, heard: 0 }]);

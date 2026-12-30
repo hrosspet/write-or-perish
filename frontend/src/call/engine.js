@@ -36,7 +36,11 @@
 //                                       text: its words, when they were taken
 //                                       from the recording (missing: true);
 //                                       then: after this answer live is over:
-//                                       "record" or "close" (the call)
+//                                       "record" or "close" (the call).
+//                                       To Stop: closing, aloud: the reply is
+//                                       Loore's closing turn; replyId null:
+//                                       there is none (code: why it was left
+//                                       out), and all is done
 //   trouble {key}                       a try to send the turn failed; it is
 //                                       tried again
 //   taken {key}                         the server has the entry; its words
@@ -69,9 +73,11 @@
 //                                       are understood as a whole
 //   commit {segment}                    no more sound for this segment
 //   turn {key, text, parentId, replaces, silent, segments, missing, pausedAt}
-//        and at Stop {final, promised, after}: the usual reply, to all of it;
-//                                       after: the turn that is still on its
-//                                       way, whose entry this one goes on with
+//        and at Stop {final, promised, after}: the server decides what it
+//                                       brings, see "over"; text is empty when
+//                                       nothing is unanswered. after: the turn
+//                                       that is still on its way, whose entry
+//                                       this one goes on with
 //   follow {replyId}, unfollow {replyId}
 //   load {replyId, index, url, seconds}, begin {replyId}
 //   quieter, hold, louder, silence      Loore's voice; held it waits where it
@@ -94,12 +100,22 @@
 //                                       the call ends without an answer; text:
 //                                       what the thread doesn't have. reason:
 //                                       stopped, quiet, refused, close, leave
-//   over {reason: 'answered', replyId, entryId}    the answer to Stop
-//        {reason: 'refused', message, code, entryId}  or why there is none
-//        {reason: 'recording', why, parentId}  the recording goes on, under
-//                                       parentId. why: finalize (Stop: its
+//   over {reason: 'answered', replyId, entryId}    the usual reply to Stop
+//        {reason: 'answered', closing: true, aloud, why, replyId, entryId}
+//                                       the conversation is over, and Loore
+//                                       makes its closing turn: the page is
+//                                       ready again at once. why: stopped or
+//                                       quiet (nobody spoke for three minutes)
+//        {reason: 'stopped' or 'quiet', entryId, code}  it is over, and there
+//                                       is nothing more
+//        {reason: 'refused', message, code, entryId}  or why there is no reply
+//        {reason: 'recording', why, parentId, gaveWay}  the recording goes on,
+//                                       under parentId. why: finalize (Stop: its
 //                                       words are needed), until-stop, limit,
-//                                       or what "plain" said
+//                                       or what "plain" said. gaveWay: live was
+//                                       over before Stop, and the page says that
+//                                       Loore answers after it; the finalize
+//                                       tells the server
 
 import {
   asSaid, charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
@@ -652,6 +668,20 @@ export function createEngine({
 
   // ── The turn ───────────────────────────────────────────────────────────
 
+  // Stop, and nothing is unanswered: Loore's closing turn is asked for.
+  const sendStop = () => {
+    turns += 1;
+    const key = `${keyPrefix}${turns}`;
+    entry.posting = {
+      key, segments: [], words: new Map(), trouble: false, missing: false,
+    };
+    Object.assign(ending, { key, sentAt: now, isEmpty: true });
+    command('turn', {
+      key, text: '', parentId, replaces: null, silent: false, segments: [], missing: false,
+      pausedAt: quietSince(), final: true, promised, after: null,
+    });
+  };
+
   const sendTurn = ({ silent = false, final = false } = {}) => {
     const earlier = entry.posting;
     turns += 1;
@@ -742,7 +772,9 @@ export function createEngine({
   const goOnRecording = (why) => {
     if (speaking()) hush({ ended: true });
     else if (reply) dropReply();
-    command('over', { reason: 'recording', why, parentId });
+    command('over', {
+      reason: 'recording', why, parentId, ...(why === 'finalize' ? {} : { gaveWay: true }),
+    });
     isOver({ reason: 'recording', why });
   };
 
@@ -759,10 +791,9 @@ export function createEngine({
     if (voice) { voice = false; voiceEndedAt = now; }
   };
 
-  // Stop: all that was not answered yet gets the usual reply, in one
-  // request. Without the words, or where some may be missing, the recording
-  // does it, as it always did. Only when all that was said is answered, there
-  // is nothing to do.
+  // Stop: one request, with all that was not answered yet; the server says
+  // whether it gets the usual reply, or Loore only closes the conversation.
+  // Without the words, or where some may be missing, the recording does it.
   const answerStop = () => {
     joinLost();
     const isOpen = entry.id !== null || !!entry.posting;
@@ -775,8 +806,8 @@ export function createEngine({
         || (entry.posting && entry.posting.missing) || (isOpen && !isSaid)
         || isUnwritten() || (turns === 0 && !isSaid)) {
       goOnRecording('finalize');
-    } else if (isSaid || promised) sendTurn({ final: true });
-    else finish();
+    } else if (isSaid) sendTurn({ final: true });
+    else sendStop();
   };
 
   const stopCall = (reason) => {
@@ -943,6 +974,11 @@ export function createEngine({
       if (quiet || ending) commitSegment(open);
     }
 
+    if (ending && ending.isEmpty) {
+      // Nothing of theirs is on its way: they don't wait for a slow line.
+      if (now - ending.sentAt >= RULES.ENDING_MS) finish();
+      return;
+    }
     if (ending && ending.key) {
       if (entry.posting.trouble && now - ending.sentAt >= RULES.STOP_TROUBLE_MS) {
         goOnRecording('finalize');
@@ -1044,10 +1080,7 @@ export function createEngine({
     if (voice && (offlineSince !== null || behind > RULES.BEHIND_MS)) lastActivity = now;
     const busy = entry.posting ? !entry.posting.trouble : !!reply;
     if (!busy && now - lastActivity >= RULES.NOBODY_SPOKE_MS) {
-      // What Loore promised is not lost with the silence, nor what it could
-      // not hear.
-      if (promised || isUnheard()) stopCall('quiet');
-      else endCall('quiet');
+      stopCall('quiet');
       settle();
     }
   };
@@ -1170,12 +1203,17 @@ export function createEngine({
       // The eight seconds of silence count from here.
       voiceEndedAt = now;
     },
-    answered({ key, entryId, replyId, text, then = null }) {
+    answered({
+      key, entryId, replyId, text, then = null, closing = false, aloud = false, code = null,
+    }) {
       if (!entry.posting || entry.posting.key !== key) return;
       if (ending && ending.key === key) {
         if (entryId) entrySaved({ entryId });
         keepRecording();
-        const how = { reason: 'answered', replyId, entryId: entryId || null };
+        const why = ending.reason;
+        let how = { reason: 'answered', replyId, entryId: entryId || null };
+        if (!replyId) how = { reason: why, entryId: entryId || null, ...(code ? { code } : {}) };
+        else if (closing) how = { ...how, closing, aloud, why };
         command('over', how);
         isOver(how);
         return;
@@ -1203,6 +1241,10 @@ export function createEngine({
       if (entryId !== null) entrySaved({ entryId });
       else entry.posting = null;
       if (reply && reply.key === key) reply = null;
+      if (ending && ending.isEmpty) {
+        finish();
+        return;
+      }
       if (ending && ending.key === key) {
         if (entryId === null && entry.segments.length) {
           goOnRecording('finalize');

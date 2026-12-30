@@ -10,6 +10,7 @@ from backend.utils.llm_nodes import (
     read_only_model_refusal, read_only_model_response, reply_ai_usage,
     voice_turn_model, voice_turn_refusal,
 )
+from backend.utils.live_call_closing import remembered_place
 from backend.utils.placeholders import UserExportValidationError
 from backend.utils.thread_size import (
     thread_length_refusal, thread_size, thread_too_long_response,
@@ -242,7 +243,7 @@ def create_voice_session():
     data = request.get_json() or {}
     content = data.get("content")
     model_id = data.get("model")
-    parent_id = data.get("parent_id")
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     session_id = data.get("session_id")
     if not content or not content.strip():
         return jsonify({"error": "Content is required"}), 400
@@ -435,7 +436,8 @@ def voice_availability():
     raw = request.args.get("parent")
     if raw not in (None, ""):
         try:
-            parent = Node.query.get(int(raw))
+            parent = Node.query.get(remembered_place(
+                int(raw), current_user.id))
         except (TypeError, ValueError):
             return jsonify({"error": "Invalid parent"}), 400
         if parent is None or not can_user_see_node_or_tombstone(

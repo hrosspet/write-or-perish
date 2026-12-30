@@ -36,6 +36,8 @@ const END_RETRY_MS = [1000, 3000, 8000, 20000];
 // answered part to be let go of.
 const SAVED_WITHIN_MS = 5000;
 const LET_GO_WITHIN_MS = 2000;
+// And a Stop with nothing unanswered for the answer that it has interrupted.
+const STOPPED_WITHIN_MS = 1000;
 
 export const NO_ANSWER_TEXT = "Loore couldn't answer. What you said is saved. "
   + 'Say something to try again.';
@@ -64,10 +66,11 @@ const within = (promise, ms) => Promise.race([promise, wait(ms)]);
  *   onView(view)  what the page shows (engine.view), when it has changed
  *   onOver(how) the call is over. how.reason:
  *               answered {replyId, entryId}   the answer to Stop, to be
- *                   followed as the one after a recording
+ *                   followed as the one after a recording; with *closing* it
+ *                   is Loore's closing turn (engine.js)
  *               refused {message, code, entryId}   there is none
- *               recording {why}   the recording goes on alone; *finalize*:
- *                   Stop was pressed, and it has the words
+ *               recording {why, gaveWay}   the recording goes on alone;
+ *                   *finalize*: Stop was pressed, and it has the words
  *               stopped, quiet, close   nothing is unanswered
  *               and node, the newest one of this call or null
  *   onLeft()    something said is only in the recording (the call was
@@ -112,6 +115,7 @@ export function createSession({
   let sinceTurn = Promise.resolve(0);
   let lettingGo = Promise.resolve();
   let finalKey = null; // of the turn that Stop sent
+  let interrupting = Promise.resolve(); // the server learns where Loore was
 
   const queue = [];
   let working = false;
@@ -210,6 +214,9 @@ export function createSession({
     const sound = command.missing ? recordings.soundOf(command.segments) : null;
     const seconds = transcriber.takeSeconds();
     try { await start; } catch (error) { return; } // the recording goes on
+    // Loore's closing turn reads how far its last answer was heard. Words are
+    // sent at once: the page may close.
+    if (final && !command.text) await within(interrupting, STOPPED_WITHIN_MS);
     let answer = await sendTurn({
       call_id: callId,
       key,
@@ -344,7 +351,9 @@ export function createSession({
       case 'hold': player.hold(); break;
       case 'louder': player.louder(); break;
       case 'silence': player.silence(); break;
-      case 'stop': stopReply(command.replyId, command.heard, command.ended); break;
+      case 'stop':
+        interrupting = stopReply(command.replyId, command.heard, command.ended);
+        break;
       case 'deaf': stopHearing(); break;
       case 'recording': keepRecording(command); break;
       case 'passed': passed(command); break;

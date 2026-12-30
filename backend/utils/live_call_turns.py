@@ -10,6 +10,7 @@ with the entry it keeps.
 import logging
 from datetime import datetime
 
+from flask import current_app
 from sqlalchemy import update
 
 from backend.extensions import db
@@ -19,6 +20,8 @@ from backend.utils.live_call import (
     CALL_MARKER, alive_place, call_key, call_mark, call_of_reply,
     remember_words, remove_reply, replace_text,
 )
+
+from backend.utils.live_call_closing import new_mark, place_below
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +132,8 @@ def new_entry(call, user, text, parent, card=None):
     from backend.utils.node_split import split_node_into_chain
     from backend.utils.session_helpers import attach_agentic_prompt_under
     from backend.utils.tokens import approximate_token_count
-    parent = _alive_parent(parent, user.id)
+    # The closing text of the conversation before this one stands above it.
+    parent = place_below(_alive_parent(parent, user.id), user.id)
     if parent is None:
         from backend.utils.glean import stamp_glean_entry
         ai_usage = user.default_ai_usage or "none"
@@ -201,7 +205,7 @@ def go_on_with(entry, call, user, text, recording=False):
 # ── The reply ────────────────────────────────────────────────────────────
 
 def start_reply(call, user, entry, silent=False, marks=None, final=False,
-                promised=False, then=None):
+                promised=False, then=None, closing=False):
     """Make the reply to *entry* (already committed) and start it.
     Returns (reply id, None), or (None, (body, status)) with the refusal.
 
@@ -210,7 +214,8 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
     after a recording is; the call has no say in it any more. *promised*:
     during the call Loore said it would prepare a change then; *entry* may
     be that answer, when nothing was said after it. *then*: what follows
-    this answer, for its note (utils/reflection_live)."""
+    this answer, for its note (utils/reflection_live). *closing*: it is the
+    closing turn (utils/live_call_closing)."""
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
         ai_usage_refused_response, create_llm_placeholder,
@@ -232,14 +237,16 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
     refused = voice_turn_refusal(user, tip)
     if refused is not None:
         return None, _answer(ai_usage_refused_response(refused))
-    waiting = waiting_in_thread(user.id, tip)
+    waiting = waiting_in_thread(user.id, tip, going_on=True)
     if waiting:
         return None, _answer(approval_pending_response(waiting))
+    mark = new_mark(current_app.config, call.id) if closing else None
     try:
         reply, _ = create_llm_placeholder(
             tip.id, voice_turn_model(tip, user), user.id,
             ai_usage=tip.ai_usage, enqueue=False, source_mode="voice",
-            meta=(None if final
+            meta=([mark] if closing
+                  else None if final
                   else [{"name": CALL_MARKER, "call": call.id}]),
             dek=call_key(call))
     except SpendCapExceeded:
@@ -267,7 +274,7 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
                     entry_id, refused[0].get("code"))
         return None, refused
     reply_id, model_id, tip_id = reply.id, reply.llm_model, tip.id
-    if final:
+    if final and (not closing or mark["aloud"]):
         # As at a recording's end: POST /tts of the page then waits for the
         # speech this reply gets, and asks for no second one.
         reply.tts_task_status = "pending"
@@ -281,7 +288,8 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
     from backend.tasks.llm_completion import generate_llm_response
     how = {"source_mode": "voice"}
     if final:
-        how.update({"promised": True} if promised else {})
+        how.update({**({"promised": True} if promised else {}),
+                    **({"closing": True} if closing else {})})
     else:
         how["call"] = {"started": call.started.isoformat(),
                        "silent": bool(silent),

@@ -122,3 +122,88 @@ test('the tone of a deep voice, a short word and a knock', () => {
     expect(frames[3]).toBeGreaterThan(0.7);
   });
 });
+
+// ── How a conversation ends (docs/LIVE-CALL.md, "Stop") ──────────────────
+
+const untilHeard = (c) => {
+  untilSpeaking(c);
+  c.send('done', { replyId: 12 });
+  c.wait(9000);
+  c.send('heard', { replyId: 12, index: 0 });
+  c.wait(1000);
+};
+
+test('Stop when Loore has answered everything: it is asked for its closing turn', () => {
+  const c = call();
+  untilHeard(c);
+  expect(c.send('stop').map(({ type }) => type)).toEqual(['turn']);
+  expect(c.send('answered', {
+    key: 'm2', entryId: null, replyId: 13, then: null, closing: true, aloud: true,
+  })).toMatchObject([{ type: 'over', reason: 'answered', closing: true, aloud: true, why: 'stopped' }]);
+});
+
+test('three minutes without a word: the same', () => {
+  const c = call();
+  untilHeard(c);
+  c.wait(180000);
+  expect(c.send('answered', {
+    key: 'm2', entryId: null, replyId: 13, then: null, closing: true, aloud: false,
+  })).toMatchObject([{ closing: true, aloud: false, why: 'quiet' }]);
+});
+
+test('words after an answer: they are saved, and the conversation is closed', () => {
+  const c = call();
+  untilHeard(c);
+  c.say(2, 'Then I will write it.');
+  const { key, text } = c.send('stop').concat(c.wait(100)).find(({ type }) => type === 'turn');
+  expect(text).toBe('Then I will write it.');
+  expect(c.send('answered', {
+    key, entryId: 21, replyId: 22, then: null, closing: true, aloud: true,
+  }).pop()).toMatchObject({ type: 'over', entryId: 21, replyId: 22, closing: true });
+});
+
+test('nothing to close, or it is left out: the conversation is over', () => {
+  [{}, { closing: true, code: 'monthly_spend_limit_reached' }].forEach((more) => {
+    const c = call();
+    untilHeard(c);
+    c.send('stop');
+    expect(c.send('answered', {
+      key: 'm2', entryId: null, replyId: null, then: null, ...more,
+    })).toMatchObject([{ type: 'over', reason: 'stopped' }]);
+  });
+});
+
+test('no answer to that Stop, or a refusal: nobody waits for it', () => {
+  const c = call();
+  untilHeard(c);
+  c.send('stop');
+  c.send('trouble', { key: 'm2' });
+  expect(c.wait(2100)).toMatchObject([{ type: 'finish', reason: 'stopped' }]);
+  const d = call();
+  untilHeard(d);
+  d.send('stop');
+  expect(d.send('refused', { key: 'm2', message: 'x', ends: true }))
+    .toMatchObject([{ type: 'finish', reason: 'stopped' }]);
+});
+
+// The two ways in which Stop is the recording's. Only the first one is closed
+// by Loore: in the second the page has said that Loore answers after Stop, and
+// the finalize carries gave_way.
+test('words are missing at Stop: the recording supplies them, live ran until then', () => {
+  const c = call();
+  untilHeard(c);
+  c.send('sound', { since: 100 });
+  c.wait(1500);
+  c.send('stop');
+  expect(c.wait(2100).pop()).toEqual({
+    type: 'over', reason: 'recording', why: 'finalize', parentId: 12,
+  });
+});
+
+test('live gave way before Stop: also when Loore had answered', () => {
+  const c = call();
+  untilHeard(c);
+  expect(c.send('plain', { why: 'hidden', atOnce: true })).toEqual([{
+    type: 'over', reason: 'recording', why: 'hidden', parentId: 12, gaveWay: true,
+  }]);
+});

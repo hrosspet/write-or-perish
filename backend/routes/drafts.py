@@ -19,6 +19,7 @@ from backend.utils.audio_storage import (
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
+from backend.utils.live_call_closing import remembered_place
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
     NOT_ANNOUNCED_TEXT,
@@ -39,7 +40,7 @@ from backend.utils.webm_utils import (
     chunk_is_init_bearing, persist_init_segment,
 )
 from backend.utils.streaming_session import (
-    draft_user_node_id, not_live_clause, release_session, session_is_live,
+    not_live_clause, release_session, session_is_live,
     stamp_session_alive,
 )
 
@@ -814,7 +815,7 @@ def init_streaming():
     device_key = data.get("device_key")
     if device_key is not None and not valid_device_key(device_key):
         return jsonify({"error": "Invalid device_key"}), 400
-    parent_id = data.get("parent_id")
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     err = _live_parent_error(parent_id)
     if err is not None:
         return err
@@ -1548,6 +1549,9 @@ def finalize_streaming(session_id):
         "device_key": "..."  // optional, the recording device (#388)
         "label": "Voice",  // optional
         "parent_id": 123,  // optional, the thread a Voice turn continues
+        "gave_way": true,  // optional: it ran along with a live
+                        // conversation that was over before Stop, and the
+                        // page has said that Loore answers after Stop
         "model": "..."  // optional, a new Voice thread's model; a turn
                         // that continues a thread runs on the thread's
                         // (voice_turn_model, #784)
@@ -1579,7 +1583,8 @@ def finalize_streaming(session_id):
     err = _recording_label_error(label)
     if err is not None:
         return err
-    parent_id = data.get("parent_id")  # thread parent for LLM chain
+    # thread parent for LLM chain
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     err = _live_parent_error(parent_id)
     if err is not None:
         return err
@@ -1652,6 +1657,7 @@ def finalize_streaming(session_id):
         # request: hand it the app the user is talking from.
         client=request_client(),
         entry=entry,
+        **({"gave_way": True} if data.get("gave_way") is True else {}),
     )
 
     # Log chunk status at time of finalize request
@@ -1818,15 +1824,12 @@ def get_streaming_status(session_id):
         "content": draft.get_content(),
         "live": live,
     }
-    if draft.llm_node_id:
-        status_data["llm_node_id"] = draft.llm_node_id
-        user_node_id = draft_user_node_id(draft)
-        if user_node_id:
-            status_data["user_node_id"] = user_node_id
+    status_data.update(call_recording.stop_fields(draft))
     # Same field the SSE all_complete event carries: the frontend's polling
     # fallback (iOS drops SSE when backgrounded) needs it too, or it treats
     # a skipped reply as "no server-side chain" and saves the entry again.
-    if draft.streaming_warning:
+    if (draft.streaming_warning
+            and draft.streaming_warning != call_recording.CLOSED_QUIETLY):
         status_data["warning"] = draft.streaming_warning
         entry_id = call_recording.refused_entry(draft)
         if entry_id:

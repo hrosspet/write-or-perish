@@ -140,8 +140,11 @@ class TestFinal:
 
     def test_without_words_there_is_nothing(self, call_app, alice):  # noqa
         call = _start(call_app, alice)
-        assert _turn(call_app, alice, call, " ", final=True
-                     ).status_code == 400
+        response = _turn(call_app, alice, call, " ", final=True)
+        assert response.status_code == 200
+        assert response.get_json() == {
+            "entry_id": None, "reply_id": None, "closing": False}
+        assert not Node.query.count()
 
     def test_a_promised_change_without_new_words(
             self, call_app, alice, task_mod):  # noqa: F811
@@ -156,7 +159,8 @@ class TestFinal:
         assert change.parent_id == reply.id and call_of_reply(change) is None
         args, kwargs = _task(task_mod)
         assert args[:2] == (reply.id, change.id)
-        assert kwargs == {"source_mode": "voice", "promised": True}
+        assert kwargs == {"source_mode": "voice", "promised": True,
+                          "closing": True}
         again = _turn(call_app, alice, call, "", final=True, promised=True,
                       parent_id=reply.id, key="k1").get_json()
         assert again["reply_id"] == change.id
@@ -523,7 +527,7 @@ class TestStopTwice:
         assert draft.llm_node_id == change
         call_recording.drop(draft)
         assert call_recording.saved_as(SESSION, alice.id) == {
-            "llm_node_id": change}
+            "llm_node_id": change, "closing": True}
 
     def test_the_entrys_own_sound_ends_it(
             self, call_app, alice, later):  # noqa: F811

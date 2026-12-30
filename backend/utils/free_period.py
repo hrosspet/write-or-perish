@@ -1735,7 +1735,9 @@ def _classify(user, method, path, req):
         return "closed", None
 
     def inside(node_id):
-        return in_thread(refl, node_id)
+        # Also a closing turn that had nothing to say, and is gone.
+        from backend.utils.live_call_closing import remembered_place
+        return in_thread(refl, remembered_place(node_id, user.id))
 
     def verdict(ok, kind="open"):
         return (kind if ok else "closed"), None

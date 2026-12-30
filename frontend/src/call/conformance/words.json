@@ -173,7 +173,8 @@
 [[null],""],
 [["I cleaned the kitchen instead of writing."],"I cleaned the kitchen instead of writing."],
 [["Kitchens are good for that. A letter never"],"Kitchens are good for that. A letter never"],
-[["I had a free evening and cleaned"],"I had a free evening and cleaned"]
+[["I had a free evening and cleaned"],"I had a free evening and cleaned"],
+[["Then I will write it."],"Then I will write it."]
 ],
 "charactersHeard": [
 [["You meant to write.",[{"url":"/p0","seconds":3,"text":"You meant to write."}],null],0],
@@ -352,7 +353,8 @@
 [["well,"],false],
 [["I had a free"],false],
 [["I cleaned the kitchen instead of writing."],true],
-[["I had a free evening and cleaned"],false]
+[["I had a free evening and cleaned"],false],
+[["Then I will write it."],true]
 ],
 "hasWords": [
 [["I had a free"],true],
@@ -514,7 +516,8 @@
 [[null],false],
 [["I cleaned the kitchen instead of writing."],true],
 [["Kitchens are good for that. A letter never"],true],
-[["I had a free evening and cleaned"],true]
+[["I had a free evening and cleaned"],true],
+[["Then I will write it."],true]
 ],
 "heardAgain": [
 [[[""],"I had a free evening."],["","I had a free evening."]],
@@ -1033,7 +1036,8 @@
 [["Um, mhm."],false],
 [["Um, so"],false],
 [["I cleaned the kitchen instead of writing."],false],
-[["I had a free evening and cleaned"],false]
+[["I had a free evening and cleaned"],false],
+[["Then I will write it."],false]
 ],
 "placesOf": [
 [["You meant to write.",[{"url":"/p0","seconds":3,"text":"You meant to write."}]],[{"start":0,"end":19}]],
@@ -1397,6 +1401,7 @@
 [["Uh-huh, d'accord"],["uhhuh","daccord"]],
 [["हिन्दी में"],["हिन्दी","में"]],
 [["I cleaned the kitchen instead of writing."],["i","cleaned","the","kitchen","instead","of","writing"]],
-[["I had a free evening and cleaned"],["i","had","a","free","evening","and","cleaned"]]
+[["I had a free evening and cleaned"],["i","had","a","free","evening","and","cleaned"]],
+[["Then I will write it."],["then","i","will","write","it"]]
 ]
 }

@@ -116,8 +116,9 @@ export const refusalOf = (error) => {
  * every time, so a repeated one makes nothing twice.
  *   onTrouble()   a try has failed, another follows
  *   isTaken()     whether something else has its words now
- * Resolves to {entryId, replyId, then} or {refused: true, entryId, message,
- * code, ends}.
+ * Resolves to {entryId, replyId, then}, to Stop also with {closing, aloud,
+ * code} (engine.js, "answered"), or {refused: true, entryId, message, code,
+ * ends}.
  */
 export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => false } = {}) {
   let errors = 0;
@@ -125,7 +126,13 @@ export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => fal
     try {
       // eslint-disable-next-line no-await-in-loop
       const { data } = await api.post('/call/turn', turn, { ...lasting(turn), timeout: 20000 });
-      return { entryId: data.entry_id, replyId: data.reply_id, then: data.then || null };
+      return {
+        entryId: data.entry_id,
+        replyId: data.reply_id,
+        then: data.then || null,
+        ...(data.closing ? { closing: true, aloud: !!data.aloud } : {}),
+        ...(data.code ? { code: data.code } : {}),
+      };
     } catch (error) {
       if (error && error.response) errors += 1;
       if (!mayPass(error) || errors >= SERVER_ERRORS) return refusalOf(error);

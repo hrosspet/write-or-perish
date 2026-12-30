@@ -232,6 +232,10 @@ class Config:
     # unless set; set to an empty value, a call sends none, as every other
     # reply.
     LIVE_CALL_EFFORT = os.environ.get("LIVE_CALL_EFFORT", "low").strip()
+    # Whether Loore's closing words after Stop are read aloud
+    # (utils/live_call_closing). The apps ask with every Stop (``aloud``).
+    LIVE_CALL_END_ALOUD = os.environ.get(
+        "LIVE_CALL_END_ALOUD", "true").lower() in ("1", "true", "yes")
     # The model that writes down the speech of a call while it is spoken
     # (OpenAI's realtime transcription; the browser connects with a
     # short-lived secret). It must have a price in AUDIO_PRICING.

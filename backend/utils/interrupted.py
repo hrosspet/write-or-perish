@@ -32,7 +32,9 @@ def mark_stopped(node):
     update_tool_meta(node, STOPPED_MARKER, {}, append_if_missing=True)
 
 
-def _was_stopped(node):
+def was_stopped(node):
+    """Whether not the person's voice ended the answer *node*, but Stop, a
+    page that was left, or live giving way."""
     from backend.utils.tool_record import shown_exactly
     stored = node.tool_calls_meta_stored
     if not stored:
@@ -63,7 +65,7 @@ def interrupted_of(node, viewer_id=None, content=None):
         return None
     if not said and _is_later_part(node):
         line = NEVER_SAID
-    elif _was_stopped(node):
+    elif was_stopped(node):
         line = STOPPED_HERE if said else STOPPED_BEFORE
     else:
         line = SPOKE_HERE if said else SPOKE_BEFORE

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from backend.extensions import db
 from backend.models import APICostLog, Node
 from backend.utils.live_call import (
-    CALL_MARKER, RUNNING, _mark_removed, _others_under, drop_speech,
+    CALL_MARKER, RUNNING, CallState, _mark_removed, _others_under, drop_speech,
     lock_reply, outcome_of, promise_change, purge_removed, set_outcome,
     stop_requested, wake,
 )
@@ -539,6 +539,9 @@ class CallReply:
             nodes[-2].continuation_node_id = None
         else:
             set_outcome(self.reply_id, self.user_id, reason)
+        if reason == "until_stop" and self._marker:
+            # Stop then brings the usual reply to all of it.
+            CallState.of(self._marker["call"]).put(until_stop=1)
         db.session.commit()
         self.wake()
 

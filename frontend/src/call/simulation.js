@@ -286,6 +286,7 @@ export async function simulateCall(seed, options = {}) {
       status: 'recording', chunks: new Map(), gone: 0, link: null, parent: 5,
     },
     final: null, // the key of the turn that Stop sent
+    closings: 0, // those without words
     then: null, // the entry the live time ended with, and what came after
     again: 0,
     lastTurnAt: 0,
@@ -335,7 +336,13 @@ export async function simulateCall(seed, options = {}) {
     }
     return reply.id;
   };
-  const stopReply = (id) => { if (server.replies.has(id)) server.replies.get(id).stopped = true; };
+  const stopReply = (id, heard = 0) => {
+    const reply = server.replies.get(id);
+    if (reply) Object.assign(reply, { stopped: true, unheard: heard === 0 });
+  };
+  // Whether Stop brings Loore's closing turn (live_call_closing.is_closing).
+  const isClosing = () => [...server.replies.values()].some((reply) => !reply.unheard
+    && reply.events.some(([type]) => type === 'text'));
 
   const replaceReply = (id) => {
     server.replies.forEach((reply) => { if (reply.entryId === id) stopReply(reply.id); });
@@ -394,12 +401,28 @@ export async function simulateCall(seed, options = {}) {
     if (body.final) server.final = body.key;
     server.lastTurnAt = Date.now();
     if (server.then) server.again += 1;
-    const answer = { entry_id: id, reply_id: body.recording ? null : newReply(id) };
+    const answer = {
+      entry_id: id,
+      reply_id: body.recording ? null : newReply(id),
+      ...(body.final ? { closing: isClosing(), aloud: true } : {}),
+    };
     if (o.lively && !body.final && Date.now() - beganAt > o.lively) {
       answer.then = 'record';
       server.then = server.then || id;
     }
     note('TURN', { ...answer, text: body.text, recording: body.recording, silent: body.silent });
+    return answer;
+  };
+  // Stop, and nothing is unanswered.
+  const takeStop = (body) => {
+    const { recording } = server;
+    server.final = body.key;
+    if (recording.status === 'recording') recording.status = recording.link ? 'completed' : 'dropped';
+    server.closings += 1;
+    const answer = isClosing() ? {
+      entry_id: null, reply_id: newNode(), closing: true, aloud: true,
+    } : { entry_id: null, reply_id: null, closing: false };
+    note('CLOSES', answer);
     return answer;
   };
   const takeEnd = (body) => {
@@ -460,7 +483,7 @@ export async function simulateCall(seed, options = {}) {
       if (recording.link === body.entry_id) recording.link = null;
       note('LETS GO', { before: body.before, entry: body.entry_id });
     } else if (url === '/call/turn') {
-      if (!body.text && !body.recording) {
+      if (!body.text && !body.recording && !body.final) {
         return respond(httpError(400, { error: 'There are no words.', code: 'empty' }), ms);
       }
       if (server.final) return respond(httpError(404, { code: 'call_over' }), ms);
@@ -468,9 +491,9 @@ export async function simulateCall(seed, options = {}) {
         note('LIVE OVER');
         return respond(httpError(409, { code: 'live_over' }), ms);
       }
-      answer = takeTurn(body);
+      answer = body.text || body.recording ? takeTurn(body) : takeStop(body);
     } else if (url === '/call/stop') {
-      stopReply(body.reply_id);
+      stopReply(body.reply_id, body.heard);
       note('STOP', { id: body.reply_id, heard: body.heard });
     } else if (url === '/call/end') answer = takeEnd(body);
     if (body.key) server.answers.set(body.key, answer);
@@ -895,6 +918,7 @@ export async function simulateCall(seed, options = {}) {
   const twice = standing.filter((reply, i) => (
     standing.findIndex((other) => other.entryId === reply.entryId) !== i));
   if (twice.length) problems.push(`TWO REPLIES ${twice.map((reply) => reply.entryId)}`);
+  if (server.closings > 1) problems.push(`CLOSED ${server.closings} TIMES`);
 
   // ── How well it went ───────────────────────────────────────────────────
   const talked = spoken.filter((word) => word.frames).length * (WORD_MS + 40) / 1000;

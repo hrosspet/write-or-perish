@@ -74,13 +74,14 @@ def _rest(user, texts, parent=None, let_go=0):
     return draft, let_go + len(texts)
 
 
-def _finalize(st, user, total, parent, status="completed"):  # noqa: F811
+def _finalize(st, user, total, parent, status="completed",  # noqa: F811
+              **more):
     Draft.query.filter_by(session_id=SESSION).update(
         {"streaming_status": "finalizing"})
     _db.session.commit()
     result = st.finalize_draft_streaming(
         MagicMock(), SESSION, total, label="Voice", user_id=user.id,
-        parent_id=parent.id if parent else None, model="gpt-5")
+        parent_id=parent.id if parent else None, model="gpt-5", **more)
     assert result["status"] == status, result
     _db.session.expire_all()
     return Draft.query.filter_by(session_id=SESSION).first()
@@ -115,7 +116,7 @@ def test_nothing_new_is_no_second_reply(st, alice, texts):  # noqa: F811
     call, entry, reply, root = _entry(alice, "I was at the river.")
     _, total = _rest(alice, texts)
     live_call.link_recording(SESSION, call, entry.id)
-    draft = _finalize(st, alice, total, root)
+    draft = _finalize(st, alice, total, root, gave_way=True)
     assert draft.llm_node_id == reply.id
     assert entry.get_content() == "I was at the river."
     st._fake_llm.generate_llm_response.si.assert_not_called()
@@ -172,6 +173,102 @@ def test_a_promised_change_is_prepared(st, alice, texts):  # noqa: F811
     assert _db.session.get(Node, draft.llm_node_id).parent_id == new.id
     queued = st._fake_llm.generate_llm_response.si.call_args
     assert queued.kwargs["promised"] is True
+
+
+class TestTheClosingTurn:
+    """Stop is the recording's, and Loore has answered in the conversation
+    (utils/live_call_closing)."""
+
+    @pytest.mark.parametrize("gave_way", [False, True])
+    def test_only_when_live_ran_until_stop(
+            self, st, alice, gave_way):  # noqa: F811
+        """Its last words are missing: the recording writes them down, and
+        the conversation is closed. When live gave way before, the page has
+        said that Loore answers after Stop: it does."""
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        _, total = _rest(alice, ["And then I went home."], reply, let_go=4)
+        live_call.link_recording(SESSION, call, None)
+        draft = _finalize(st, alice, total, reply, gave_way=gave_way)
+        new = Node.query.filter_by(parent_id=reply.id).one()
+        final = db_get(draft.llm_node_id)
+        assert final.parent_id == new.id
+        queued = st._fake_llm.generate_llm_response.si.call_args.kwargs
+        assert ("closing" in queued) is not gave_way
+        said = call_recording.stop_fields(draft)
+        assert said["llm_node_id"] == final.id
+        assert (said.get("closing"), said.get("aloud")) == (
+            (None, None) if gave_way else (True, True))
+        assert final.tts_task_status == "pending"
+
+    @pytest.mark.parametrize("texts", [["I was at the river."], [""]])
+    def test_nothing_new_was_said(self, st, alice, texts):  # noqa: F811
+        """It stands under the answer to all of it."""
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        _, total = _rest(alice, texts)
+        live_call.link_recording(SESSION, call, entry.id)
+        draft = _finalize(st, alice, total, root)
+        final = db_get(draft.llm_node_id)
+        assert final.parent_id == reply.id
+        assert call_recording.stop_fields(draft)["closing"] is True
+        assert [n.id for n in _entries(alice)] == [entry.id]
+
+    def test_a_sound_without_a_word(self, st, alice):  # noqa: F811
+        """It is kept and said, as ever; and the conversation is closed."""
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        _, total = _rest(alice, [""], reply, let_go=4)
+        live_call.link_recording(SESSION, call, None)
+        draft = _finalize(st, alice, total, reply)
+        assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_WORDS
+        assert call_recording.stop_fields(draft)["closing"] is True
+        assert db_get(draft.llm_node_id) is not None
+
+    def test_it_is_left_out_without_a_word(
+            self, st, alice, monkeypatch):  # noqa: F811
+        """At the usage limit: the entry is saved, no refusal is said."""
+        from backend.utils import spend
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        _, total = _rest(alice, ["And then I went home."], reply, let_go=4)
+        live_call.link_recording(SESSION, call, None)
+        monkeypatch.setattr(spend, "user_is_capped", lambda *a, **k: True)
+        draft = _finalize(st, alice, total, reply)
+        new = Node.query.filter_by(parent_id=reply.id).one()
+        assert call_recording.stop_fields(draft) == {
+            "closing": True, "user_node_id": new.id}
+        # Also without the recording's row.
+        _db.session.delete(draft)
+        _db.session.commit()
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "closing": True, "user_node_id": new.id}
+
+    def test_one_that_had_nothing_to_say(self, st, alice):  # noqa: F811
+        """It is gone before the page heard of it."""
+        from backend.utils.live_call_closing import ClosingReply
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        _, total = _rest(alice, ["And then I went home."], reply, let_go=4)
+        live_call.link_recording(SESSION, call, None)
+        draft = _finalize(st, alice, total, reply)
+        new = Node.query.filter_by(parent_id=reply.id).one()
+        ClosingReply(db_get(draft.llm_node_id), alice.id,
+                     st.flask_app.config, "gpt-5", bool).leave()
+        draft = Draft.query.filter_by(session_id=SESSION).one()
+        assert call_recording.stop_fields(draft) == {
+            "closing": True, "user_node_id": new.id}
+
+    def test_a_card_does_not_refuse_what_was_recorded(
+            self, st, alice):  # noqa: F811
+        """The closing turn of the conversation before proposed it while
+        this one was recorded."""
+        from backend.utils.live_call_closing import new_mark
+        call, entry, reply, root = _entry(alice, "I was at the river.")
+        reply.tool_calls_meta = json.dumps([new_mark({}, "before")])
+        card = Draft(user_id=alice.id, parent_id=reply.id,
+                     label="tool_pending")
+        card.set_content("{}")
+        _db.session.add(card)
+        _, total = _rest(alice, ["One more thing."], reply)
+        draft = _finalize(st, alice, total, reply)
+        assert draft.llm_node_id is not None
+        assert draft.streaming_warning is None
 
 
 def test_the_page_finalizes_what_stop_has_answered(
