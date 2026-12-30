@@ -235,6 +235,7 @@ final class AudioCenter {
         // Account's Glean switch, read live: Glean off takes the button away.
         controller.userGleans = { [weak self] in self?.app?.capabilities.gleanEnabled ?? false }
         controller.onGleaningReady = { [weak self] id in self?.openGleaning(id) }
+        controller.onNote = { RecordingLog.shared.note($0) }
         controller.appIsActive = { UIApplication.shared.applicationState == .active }
         controller.onApprovalsListed = { [weak self] node, items in
             guard let model = self?.makeVoiceApprovals() else { return }

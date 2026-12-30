@@ -322,7 +322,9 @@ final class CallController: VoiceLive {
         switch outcome.how {
         case .answered: RecordingLog.shared.note("call: over, Stop was answered")
         case .recording(let why): RecordingLog.shared.note("call: over, the recording has to answer (\(why))")
-        case .refused, .finished, .ended, .leave: RecordingLog.shared.note("call: over")
+        case .ended(_, _, let code):
+            RecordingLog.shared.note("call: over, nothing follows" + (code.map { " (\($0))" } ?? ""))
+        case .refused, .finished, .leave: RecordingLog.shared.note("call: over")
         }
         var isAlone = false
         if case .recording(let why) = outcome.how, why != .finalize {
