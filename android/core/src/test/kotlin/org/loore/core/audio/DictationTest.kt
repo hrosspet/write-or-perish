@@ -543,6 +543,22 @@ class DictationControllerTest : StubbedAppTest() {
         assertEquals(listOf(DictationController.DEVICE_CHANGE_MESSAGE), toasts)
     }
 
+    /** #1089: the encoder failed. Said with the web's words; the recording goes on, or is held. */
+    @Test
+    fun soundThatIsMissingIsSaid() = test {
+        stubServer()
+        val d = dictation()
+        recording(d)
+        recorder.onGap?.invoke(3.2, true)
+        assertEquals(DictationController.State.RECORDING, d.state)
+        assertFalse(d.isInterrupted)
+        assertEquals(listOf(VoiceRecorder.gapMessage(3.2, goesOn = true)), toasts)
+        assertTrue(platform.events.contains("sound.error"))
+        recorder.onEncoderStopped?.invoke()
+        assertTrue(d.isInterrupted)
+        assertEquals(VoiceRecorder.ENCODER_STOPPED_MESSAGE, toasts.last())
+    }
+
     @Test
     fun stopAndSaveDuringAHoldFinalizes() = test {
         stubServer()

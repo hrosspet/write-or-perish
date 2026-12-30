@@ -127,6 +127,8 @@ class VoiceScreenTest {
         override var onFatal: ((String) -> Unit)? = null
         override var onLimit: ((String) -> Unit)? = null
         override var onSourceFailed: (() -> Unit)? = null
+        override var onGap: ((Double, Boolean) -> Unit)? = null
+        override var onEncoderStopped: (() -> Unit)? = null
         override fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) = Unit
         override fun startHoldingChunks(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) = Unit
         override fun releaseHeldChunks(firstChunkIndex: Int) = Unit

@@ -307,6 +307,11 @@ class DictationController(
         r.onLimit = { reachedLimit(it) }
         r.onSourceEnded = { stop() }
         r.onSourceFailed = { holdForInterruption(DEVICE_CHANGE_MESSAGE) }
+        r.onEncoderStopped = { holdForInterruption(VoiceRecorder.ENCODER_STOPPED_MESSAGE) }
+        r.onGap = { seconds, goesOn ->
+            platform.playErrorSound()
+            app.toasts.show(VoiceRecorder.gapMessage(seconds, goesOn), 10.0)
+        }
     }
 
     private fun keep(chunk: RecordedChunk) {

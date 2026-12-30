@@ -576,6 +576,10 @@ class VoiceTurnController(
         recorder.onFatal = { uploadFailedFatally(it) }
         recorder.onLimit = { reachedLimit(it) }
         recorder.onSourceFailed = { microphoneFailed() }
+        recorder.onEncoderStopped = {
+            if (state == State.RECORDING || state == State.STARTING) holdForInterruption(VoiceRecorder.ENCODER_STOPPED_MESSAGE)
+        }
+        recorder.onGap = { seconds, goesOn -> missesSound(seconds, goesOn) }
     }
 
     private fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
@@ -1296,6 +1300,15 @@ class VoiceTurnController(
         audio.playErrorSound()
         notices.notify(LocalNotice.RECORDING_STOPPED, message)
         if (state == State.RECORDING) stop()
+    }
+
+    /**
+     * The encoder failed, and a part of what was said was not recorded (#1089). The message
+     * stays until dismissed: Voice is used hands-free.
+     */
+    private fun missesSound(seconds: Double, goesOn: Boolean) {
+        notices.lastingToast(VoiceRecorder.gapMessage(seconds, goesOn))
+        audio.playErrorSound()
     }
 
     private fun uploadFailedFatally(message: String) {

@@ -13,8 +13,8 @@ import java.nio.ByteOrder
  * timestamps come from the sample count. Synchronous mode on the capture
  * thread: each [encode] queues the samples and takes whatever access units
  * the codec has released; [drain] ends the stream. Any codec error marks the
- * encoder [failed]: the recorder makes a new one at the next resume, whose
- * first chunk opens a subsession, as a writer failure does on the iPhone.
+ * encoder [failed]: the recorder makes a new one at once, whose first chunk
+ * opens a subsession, as a writer failure does on the iPhone (#1089).
  */
 class MediaCodecAacEncoder : AacEncoder {
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -24,6 +24,10 @@ class MediaCodecAacEncoder : AacEncoder {
 
     @Volatile
     override var failed: Boolean = false
+        private set
+
+    @Volatile
+    override var error: String? = null
         private set
 
     /** The codec's AudioSpecificConfig, for the recording log's check against `11 88`. */
@@ -37,8 +41,18 @@ class MediaCodecAacEncoder : AacEncoder {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
             setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
         }
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+        } catch (e: Exception) {
+            codec.release()
+            throw e
+        }
+    }
+
+    private fun fail(e: Exception) {
+        error = e.javaClass.simpleName + ": " + ((e as? MediaCodec.CodecException)?.diagnosticInfo ?: e.message)
+        failed = true
     }
 
     override fun encode(pcm: ShortArray, count: Int): List<ByteArray> {
@@ -64,7 +78,7 @@ class MediaCodecAacEncoder : AacEncoder {
                 collect(out, 0)
             }
         } catch (e: Exception) {
-            failed = true
+            fail(e)
         }
         return out
     }
@@ -85,7 +99,7 @@ class MediaCodecAacEncoder : AacEncoder {
                 while (!ended && tries++ < 100) collect(out, 10_000)
             }
         } catch (e: Exception) {
-            failed = true
+            fail(e)
         }
         ended = true
         return out

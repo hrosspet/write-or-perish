@@ -13,6 +13,7 @@ import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordingDevice
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
+import org.loore.core.audio.VoiceRecorder
 import org.loore.core.model.ThreadLength
 import org.loore.core.net.ApiError
 import org.loore.core.net.ServerErrorBody
@@ -1577,6 +1578,33 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertFalse(turn.isPaused)
         assertFalse(turn.isInterrupted)
         assertTrue(audio.events.contains("reactivate"))
+    }
+
+    // #1089: the encoder failed. Said with the web's words, until dismissed; the recording goes on.
+    @Test
+    fun soundThatIsMissingIsSaidAndTheRecordingGoesOn() = test {
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+        recorder.onGap?.invoke(3.2, true)
+        assertEquals(State.RECORDING, turn.state)
+        assertFalse(turn.isPaused)
+        assertEquals(listOf(VoiceRecorder.gapMessage(3.2, goesOn = true)), notices.lasting)
+        assertEquals(1, errorSounds)
+    }
+
+    // #1089: and no new encoder goes on. Held, as after an interruption.
+    @Test
+    fun aRecordingWithoutAnEncoderIsHeld() = test {
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+        recorder.onEncoderStopped?.invoke()
+        assertTrue(turn.isInterrupted)
+        assertTrue(turn.isPaused)
+        assertEquals(VoiceRecorder.ENCODER_STOPPED_MESSAGE, notices.toasts.last())
+        assertEquals(listOf(LocalNotice.RECORDING_PAUSED), notices.notified)
+        turn.resumeRecording()
+        assertFalse(turn.isInterrupted)
+        assertEquals("resume", recorder.calls.last())
     }
 
     // M15: a microphone that cannot restart after a route change is reported, not silent.

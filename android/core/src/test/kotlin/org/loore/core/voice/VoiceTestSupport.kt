@@ -215,6 +215,8 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
     override var onFatal: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
+    override var onGap: ((Double, Boolean) -> Unit)? = null
+    override var onEncoderStopped: (() -> Unit)? = null
     var outcome = UploadOutcome(produced = 2, stored = 2, failed = emptyList())
     var startError: Exception? = null
     var audio: FakeAudio? = null

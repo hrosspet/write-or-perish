@@ -132,6 +132,15 @@ interface VoiceRecording {
      */
     var onSourceFailed: (() -> Unit)?
 
+    /**
+     * The encoder failed, and so many seconds of what was said were not recorded
+     * (#1089). `goesOn`: a new one records now; false: it was the recording's end.
+     */
+    var onGap: ((seconds: Double, goesOn: Boolean) -> Unit)?
+
+    /** The encoder failed and no new one goes on: capture is held, as after an interruption. */
+    var onEncoderStopped: (() -> Unit)?
+
     /** Starts capture; chunks go to [uploadUrl] numbered from [firstChunkIndex]. Throws when the microphone cannot start. */
     fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double)
 

@@ -6,6 +6,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.roundToLong
 
 /**
  * Where recorded PCM comes from: the microphone, or (debug builds) a file.
@@ -35,8 +36,11 @@ interface AacEncoder {
     /** Flushes the encoder at the end of the recording. */
     fun drain(): List<ByteArray>
 
-    /** The encoder stopped working: the next resume makes a new one (a subsession). */
+    /** The encoder stopped working: the recorder makes a new one, whose first chunk opens a subsession. */
     val failed: Boolean
+
+    /** What it failed with, for the recording's log. */
+    val error: String? get() = null
 
     fun release()
 }
@@ -50,24 +54,50 @@ fun interface RecordingNotes {
  * The encoder and the fragmented MP4 writer of one stream (the iPhone's
  * `FMP4SegmentWriter`). Thread-safe: the capture thread appends, the main
  * thread flushes and finishes.
+ *
+ * @param onFailure told once when the encoder has stopped working, with its
+ *   error (#1089); on the thread that appended or finished.
  */
 class SegmentWriter(
     private val encoder: AacEncoder,
     firstChunkIndex: Int,
     segmentSeconds: Double = 15.0,
+    private val onFailure: (String) -> Unit = { },
     onChunk: (RecordedChunk) -> Unit,
 ) {
     private val lock = Any()
     private val writer = Fmp4Writer(AacConfig.LC_48K_MONO, firstChunkIndex, segmentSeconds, onChunk)
     private var finished = false
+    private var hasTold = false
+    private var samplesIn = 0L
 
     val secondsWritten: Double get() = writer.secondsWritten
     val nextChunkIndex: Int get() = writer.nextChunkIndex
     val hasFailed: Boolean get() = encoder.failed
 
+    /**
+     * Seconds of sound that came here and never came out of the encoder. Of one that works,
+     * the little it still holds; after a failure also what came until the next writer.
+     */
+    val secondsMissing: Double
+        get() = maxOf(0.0, synchronized(lock) { samplesIn }.toDouble() / Fmp4Writer.SAMPLE_RATE - secondsWritten)
+
     fun append(pcm: ShortArray, count: Int) {
-        val units = synchronized(lock) { if (finished) return else encoder.encode(pcm, count) }
+        val units = synchronized(lock) {
+            samplesIn += count
+            if (finished) return
+            encoder.encode(pcm, count)
+        }
         units.forEach(writer::append)
+        tellFailure()
+    }
+
+    private fun tellFailure() {
+        synchronized(lock) {
+            if (hasTold || !encoder.failed) return
+            hasTold = true
+        }
+        onFailure(encoder.error ?: "no error")
     }
 
     fun flush() = writer.flush()
@@ -80,6 +110,7 @@ class SegmentWriter(
         }
         units.forEach(writer::append)
         writer.finish()
+        tellFailure()
     }
 }
 
@@ -99,8 +130,9 @@ object AacConfig {
  * Pauses keep the capture running and drop the samples (the microphone
  * stays open, so a lock-screen resume works); a system interruption stops
  * capture, and [resume] restarts it. Timestamps stay continuous. If the
- * encoder died, [resume] starts a new writer: its first chunk carries `ftyp`
- * and the server opens a subsession (#124).
+ * encoder died, a new writer goes on at once, or at [resume]: its first chunk
+ * carries `ftyp` and the server opens a subsession (#124). What came in
+ * between is lost, and said ([onGap], #1089).
  *
  * Main-thread confined except where noted; chunks reach the uploader on the
  * main thread through [scope].
@@ -122,6 +154,31 @@ class VoiceRecorder(
          */
         const val SHORTEST_KEPT_RECORDING = 2.0
 
+        /**
+         * INTRODUCED HEURISTICS (#1089), as on the iPhone. A shorter gap isn't
+         * said. And after so many failures within so many recorded seconds no
+         * new encoder is tried: the recording is held.
+         */
+        const val SHORTEST_GAP = 0.5
+        const val FAILURES_ALLOWED = 3
+        const val FAILURES_WITHIN = 30.0
+
+        /** No encoder goes on: the web's words for a browser that stopped recording. */
+        const val ENCODER_STOPPED_MESSAGE = "Recording paused — the phone stopped recording. " +
+            "Everything up to that moment is saved. Press Resume to continue."
+
+        /** The web's sentence (`useStreamingTranscription`), and the same for the end. */
+        fun gapMessage(seconds: Double, goesOn: Boolean): String {
+            val whole = maxOf(1L, seconds.roundToLong())
+            val long = when {
+                whole == 1L -> "1 second"
+                whole < 90 -> "$whole seconds"
+                else -> "${(seconds / 60).roundToLong()} minutes"
+            }
+            val what = if (goesOn) "for about $long and goes on now" else "about $long before the end"
+            return "The recording stopped $what. What you said in that time was not recorded."
+        }
+
         /** The message when a continued recording stops before its claim answered (#388). */
         const val CLAIM_FAILED_MESSAGE = "The recording could not be continued. Please try again."
 
@@ -133,6 +190,8 @@ class VoiceRecorder(
     override var onFatal: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
+    override var onGap: ((Double, Boolean) -> Unit)? = null
+    override var onEncoderStopped: (() -> Unit)? = null
 
     /** Sees every chunk in order (dictation keeps a local copy for "Save audio"). */
     var chunkObserver: ((RecordedChunk) -> Unit)? = null
@@ -155,6 +214,9 @@ class VoiceRecorder(
     private var holdingChunks = false
     private var heldFirstIndex = 0
     private var indexShift = 0
+
+    /** When encoders of this recording failed, in recorded seconds. */
+    private var failures = emptyList<Double>()
 
     /** Of the recording that runs now; none after Stop. */
     @Volatile
@@ -203,6 +265,7 @@ class VoiceRecorder(
         inbox = ChunkInbox()
         stoppingId = null
         afterLast = 0
+        failures = emptyList()
         this.sessionId = sessionId
         val token = UUID.randomUUID().toString()
         ownerToken = token
@@ -260,10 +323,54 @@ class VoiceRecorder(
 
     private fun makeWriter(firstIndex: Int): SegmentWriter {
         val inbox = inbox
-        return SegmentWriter(makeEncoder(), firstIndex, segmentSeconds) { chunk ->
+        lateinit var made: SegmentWriter
+        made = SegmentWriter(
+            makeEncoder(), firstIndex, segmentSeconds,
+            onFailure = { error -> scope.launch { encoderFailed(made, error) } },
+        ) { chunk ->
             inbox.push(chunk)
             scope.launch { if (this@VoiceRecorder.inbox === inbox) drainInbox() }
         }
+        return made
+    }
+
+    /** [failed]'s encoder has stopped working: a new one goes on. */
+    private fun encoderFailed(failed: SegmentWriter, error: String) {
+        notes.note("the encoder has failed ($error)")
+        // The recording has ended, or it is held: then Resume makes the new one.
+        if (writer !== failed || !gateOpen) return
+        val now = elapsed
+        failures = failures.filter { it > now - FAILURES_WITHIN } + now
+        try {
+            check(failures.size < FAILURES_ALLOWED) { "${failures.size} have failed" }
+            renewWriter()
+        } catch (e: Exception) {
+            notes.note("no new encoder (${e.message})")
+            interrupt()
+            onEncoderStopped?.invoke()
+        }
+    }
+
+    /**
+     * A new stream after one whose encoder is gone. What that one had encoded goes out
+     * first. The microphone goes on meanwhile, so what is missing counts until the new one is there.
+     */
+    private fun renewWriter() {
+        val old = writer
+        old?.finish()
+        val new = makeWriter(old?.nextChunkIndex ?: 0)
+        secondsBeforeWriter += old?.secondsWritten ?: 0.0
+        writer = new
+        val missing = old?.secondsMissing ?: 0.0
+        notes.note("a new encoder; ${"%.1f".format(missing)} s are missing")
+        if (missing >= SHORTEST_GAP) onGap?.invoke(missing, true)
+    }
+
+    /** What [ended], the recording's last writer, didn't get out: noted. Null: nothing worth saying. */
+    private fun missingAtTheEnd(ended: SegmentWriter?): Double? {
+        val missing = ended?.secondsMissing?.takeIf { it >= SHORTEST_GAP } ?: return null
+        notes.note("the last ${"%.1f".format(missing)} s are missing")
+        return missing
     }
 
     private fun drainInbox() {
@@ -299,12 +406,7 @@ class VoiceRecorder(
 
     override fun resume() {
         val source = source ?: return
-        val w = writer
-        if (w == null || w.hasFailed) {
-            // The old encoder is gone: a new stream.
-            secondsBeforeWriter += w?.secondsWritten ?: 0.0
-            writer = makeWriter(w?.nextChunkIndex ?: 0)
-        }
+        if (writer?.hasFailed != false) renewWriter()
         source.resume()
         gateOpen = true
         notes.note("recorder resume")
@@ -333,6 +435,7 @@ class VoiceRecorder(
             return UploadOutcome(0, 0, emptyList(), CLAIM_FAILED_MESSAGE, prior = heldFirstIndex)
         }
         drainInbox()
+        missingAtTheEnd(writer)?.let { onGap?.invoke(it, false) }
         writer?.let {
             secondsBeforeWriter += it.secondsWritten
             afterLast = it.nextChunkIndex + indexShift
@@ -399,6 +502,7 @@ class VoiceRecorder(
         return scope.async {
             val left: RecordingLeft = if (keep) {
                 writer?.finish()
+                missingAtTheEnd(writer)
                 for (c in inbox.popAll()) uploader.enqueue(sid, RecordedChunk(c.index + shift, c.data, c.duration, storeOnly))
                 val outcome = uploader.settle(sid)
                 notes.note("recorder left: ${outcome.produced} chunks produced, ${outcome.stored} stored, failed ${outcome.failed}")

@@ -58,7 +58,10 @@ class VoiceRecorderTest {
     private class FrameEncoder : AacEncoder {
         private var held = 0
         override var failed = false
+        override val error get() = if (failed) "CodecException: test" else null
+        var failsAtDrain = false
         override fun encode(pcm: ShortArray, count: Int): List<ByteArray> {
+            if (failed) return emptyList()
             held += count
             val out = mutableListOf<ByteArray>()
             while (held >= 1024) {
@@ -67,7 +70,10 @@ class VoiceRecorderTest {
             }
             return out
         }
-        override fun drain(): List<ByteArray> = if (held > 0) listOf(ByteArray(50)).also { held = 0 } else emptyList()
+        override fun drain(): List<ByteArray> {
+            failed = failed || failsAtDrain
+            return if (held > 0 && !failed) listOf(ByteArray(50)).also { held = 0 } else emptyList()
+        }
         override fun release() = Unit
     }
 
@@ -75,6 +81,8 @@ class VoiceRecorderTest {
     private val encoders = mutableListOf<FrameEncoder>()
     private val sent = mutableListOf<Pair<Int, Boolean>>() // index, starts with ftyp
     private val storeOnly = mutableListOf<String?>()
+    private val noted = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private var noEncoder: Exception? = null
 
     private fun setup(online: Boolean = true): Pair<ChunkUploader, VoiceRecorder> {
         val uploader = ChunkUploader(root, "KEY", scope).apply { retryDelay = { 1L } }
@@ -90,7 +98,10 @@ class VoiceRecorderTest {
             sent += index to (text.substring(start + 4, start + 8) == "ftyp")
             ChunkUploader.UploadAnswer(202, "{}".toByteArray())
         }
-        val recorder = VoiceRecorder(uploader, scope, { FeedSource().also { sources += it } }, { FrameEncoder().also { encoders += it } }, segmentSeconds = 1.0)
+        val recorder = VoiceRecorder(uploader, scope, { FeedSource().also { sources += it } }, {
+            noEncoder?.let { throw it }
+            FrameEncoder().also { encoders += it }
+        }, { noted += it }, segmentSeconds = 1.0)
         return uploader to recorder
     }
 
@@ -187,6 +198,139 @@ class VoiceRecorderTest {
         val indexes = sent.map { it.first }
         assertEquals(listOf(0, 1, 2), indexes)
         assertEquals("the new writer's first chunk opens a subsession", listOf(true, false, true), sent.map { it.second })
+    }
+
+    /** What the recorder says about its encoders (#1089): the seconds missing, and whether it goes on. */
+    private fun gaps(recorder: VoiceRecorder): List<Pair<Double, Boolean>> =
+        mutableListOf<Pair<Double, Boolean>>().also { all -> recorder.onGap = { seconds, goesOn -> all += seconds to goesOn } }
+
+    @Test
+    fun aFailedEncoderIsReplacedAtOnceAndTheGapIsSaid() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        recorder.start("e1", "http://x/c", 0, 0.0)
+        sources.last().feed(1.5)
+        encoders.last().failed = true
+        sources.last().feed(2.0) // before the main thread gets to it
+        delay(30)
+        assertEquals("a new one without a Resume", 2, encoders.size)
+        assertEquals(1, gaps.size)
+        assertEquals("only what was not encoded", 2.0, gaps[0].first, 0.05)
+        assertTrue(gaps[0].second)
+        sources.last().feed(0.5)
+        assertEquals("the clock goes on", 2.0, recorder.elapsed, 0.05)
+        val outcome = recorder.stop()
+        assertEquals("what was encoded before is kept, and the new stream begins with its header",
+            listOf(0 to true, 1 to false, 2 to true), sent)
+        assertEquals(3, outcome.stored)
+        assertEquals("nothing more is missing", 1, gaps.size)
+        assertTrue("$noted", noted.any { "CodecException: test" in it })
+    }
+
+    @Test
+    fun aGapTooShortToMissIsOnlyNoted() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        recorder.start("e2", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        encoders.last().failed = true
+        sources.last().feed(0.2)
+        delay(30)
+        sources.last().feed(0.6)
+        assertEquals(2, recorder.stop().stored)
+        assertEquals(emptyList<Pair<Double, Boolean>>(), gaps)
+        assertTrue("$noted", noted.any { it.startsWith("a new encoder; 0") })
+    }
+
+    @Test
+    fun anEncoderThatFailsBeforeStopIsSaid() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        recorder.start("e3", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        encoders.last().failed = true
+        sources.last().feed(2.0)
+        assertEquals("what came before is kept", 1, recorder.stop().stored)
+        delay(30)
+        assertEquals("no new one after the end", 1, encoders.size)
+        assertEquals(listOf(false), gaps.map { it.second })
+        assertEquals(2.0, gaps[0].first, 0.05)
+        assertTrue("$noted", noted.any { "CodecException: test" in it })
+    }
+
+    @Test
+    fun anEncoderThatFailsAtStopIsNoted() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        recorder.start("e4", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        encoders.last().failsAtDrain = true
+        assertEquals(1, recorder.stop().stored)
+        delay(30)
+        assertEquals("a few hundredths of a second", emptyList<Pair<Double, Boolean>>(), gaps)
+        assertTrue("$noted", noted.any { "CodecException: test" in it })
+    }
+
+    @Test
+    fun withoutANewEncoderTheRecordingIsHeldAndResumeSaysTheGap() = test {
+        val (_, recorder) = setup()
+        val gaps = gaps(recorder)
+        var held = 0
+        recorder.onEncoderStopped = { held += 1 }
+        recorder.start("e5", "http://x/c", 0, 0.0)
+        sources.last().feed(0.6)
+        noEncoder = IllegalStateException("none free")
+        encoders.last().failed = true
+        sources.last().feed(1.0)
+        delay(30)
+        assertEquals(1, held)
+        assertTrue("the microphone waits", sources.last().paused)
+        assertEquals("nothing goes on yet", emptyList<Pair<Double, Boolean>>(), gaps)
+        assertEquals("what was encoded is on its way", listOf(0 to true), sent)
+        sources.last().feed(3.0) // held: not part of the gap
+        assertTrue("still none", runCatching { recorder.resume() }.isFailure)
+        noEncoder = null
+        recorder.resume()
+        assertEquals(1.0, gaps.single().first, 0.05)
+        assertTrue(gaps.single().second)
+        sources.last().feed(0.5)
+        assertEquals(2, recorder.stop().stored)
+        assertEquals(listOf(0 to true, 1 to true), sent)
+        assertEquals(1, held)
+    }
+
+    @Test
+    fun encodersThatFailAgainAndAgainHoldTheRecording() = test {
+        val (_, recorder) = setup()
+        var held = 0
+        recorder.onEncoderStopped = { held += 1 }
+        recorder.start("e6", "http://x/c", 0, 0.0)
+        suspend fun failsAfter(seconds: Double) {
+            sources.last().feed(seconds)
+            encoders.last().failed = true
+            sources.last().feed(0.1)
+            delay(20)
+        }
+        failsAfter(1.0)
+        repeat(2) { failsAfter(VoiceRecorder.FAILURES_WITHIN + 1) }
+        assertEquals("far apart: each one is replaced", 0, held)
+        assertEquals(4, encoders.size)
+        failsAfter(1.0)
+        assertEquals("the second within thirty seconds", 0, held)
+        failsAfter(1.0)
+        assertEquals(1, held)
+        assertEquals("no other one is tried", 5, encoders.size)
+        recorder.cancel()
+    }
+
+    @Test
+    fun theSentencesSayHowMuchIsMissing() {
+        assertEquals("The recording stopped for about 1 second and goes on now. What you said in that time was not recorded.",
+            VoiceRecorder.gapMessage(0.7, goesOn = true))
+        assertEquals("The recording stopped about 12 seconds before the end. What you said in that time was not recorded.",
+            VoiceRecorder.gapMessage(12.4, goesOn = false))
+        assertEquals("The recording stopped for about 2 minutes and goes on now. What you said in that time was not recorded.",
+            VoiceRecorder.gapMessage(125.0, goesOn = true))
     }
 
     @Test
