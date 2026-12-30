@@ -1,11 +1,10 @@
 import Foundation
 import Observation
 
-/// Loore's spoken reply for the conversation's own line (`CallLine`; Peter, 30 December
-/// 2026: the pulse "feels inconsistent when the animation is real for live voice call").
-/// The app's usual player says it, and its sound is not led through here: each piece of the
-/// speech is read a second time, and the line takes from it what the player says at this
-/// moment. The rules are the web's.
+/// Loore's spoken reply for the conversation's own line (`CallLine`), so that Loore's voice
+/// looks the same everywhere (Peter, 30 December 2026). The app's usual player says it, and
+/// its sound is not led through here: each piece of the speech is read a second time, and
+/// the line takes from it what the player says at this moment. The rules are the web's.
 @MainActor
 @Observable
 final class ReplyLine {
