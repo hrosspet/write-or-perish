@@ -341,6 +341,23 @@ test('the same, left out, and a sound without words is said', async () => {
   expect(urls()).toEqual(['/call/start']);
 });
 
+test('a promised change is refused, and there is no entry: it is said', async () => {
+  await recording();
+  act(() => session().handleStop());
+  isOver({ reason: 'recording', why: 'finalize', parentId: 12 });
+  given.onEntrySaved.mockClear();
+  await act(async () => {
+    await mockStreamingOptions.onComplete({
+      content: '', llmNodeId: null, userNodeId: null, warning: 'The limit.',
+    });
+  });
+  expect(session()).toMatchObject({ phase: 'ready', closing: null });
+  expect(mockAddToast).toHaveBeenCalledWith('The limit.', 8000);
+  expect(given.onEntrySaved).not.toHaveBeenCalled();
+  expect(urls()).toEqual(['/call/start']);
+  phases = [];
+});
+
 test('live gave way before Stop: the server is told that Loore has to answer', async () => {
   await recording();
   isOver({ reason: 'recording', why: 'slow', parentId: 12, gaveWay: true });

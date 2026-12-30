@@ -1871,7 +1871,9 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                 # All of its sound that is here was answered before.
                 _reply_without_a_recording(
                     draft, live[0], parent_id, promised, closing,
-                    VOICE_REPLY_SKIPPED_NO_SOUND if is_incomplete else None)
+                    # (Beside a usual reply the page would not follow it.)
+                    VOICE_REPLY_SKIPPED_NO_SOUND
+                    if is_incomplete and closing else None)
                 _remove_sound_folder(user_id, session_id)
                 return {'session_id': session_id, 'status': 'completed'}
             elif is_owed:

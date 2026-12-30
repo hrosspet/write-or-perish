@@ -329,6 +329,19 @@ describe('finalizing poll on a return to the page (#374)', () => {
     console.error.mockRestore();
   });
 
+  test('a recording that left nothing but a warning is over, too', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({
+      data: { streaming_status: 'completed', content: '', warning: 'No sound.' },
+    }));
+    const onComplete = jest.fn();
+    await startFinalizing({ onComplete });
+    act(() => becomeVisible());
+    await settle();
+    expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
+      content: '', warning: 'No sound.', llmNodeId: null,
+    }));
+  });
+
   test('being shown again, a cache restore and going online each check at once', async () => {
     mockGet.mockImplementation(() => Promise.resolve(processingAnswer()));
     await startFinalizing();
