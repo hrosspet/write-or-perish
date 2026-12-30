@@ -135,22 +135,30 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
      * read a second time (the player keeps none); what plays knows nothing of it.
      */
     private val replyWave = ReplyWave(
-        callTime, files = { player.entries.map { it.url } }, isOn = { app.capabilities.liveCall }, sounding = engine::sounding,
-        read = { file, done -> readPoints(file, isAgain = false, done) },
+        callTime, files = { player.entries.map { it.url } }, isOn = { app.capabilities.liveCall }, hasAll = engine::hasAll,
+        sounding = engine::sounding,
+        read = ::readPoints,
     ).also { player.wave = it }
     private var pointsNetwork: LiveCallNetwork? = null
 
-    private fun readPoints(file: String, isAgain: Boolean, done: (FloatArray?) -> Unit) {
+    /** Tried twice. What it answers breaks it off. */
+    private fun readPoints(file: String, done: (FloatArray?) -> Unit): () -> Unit {
         val network = pointsNetwork ?: LiveCallNetwork(
             container.api, { emptyList() }, CallSpeech::points, callTime::onThread,
         ).also { pointsNetwork = it }
         // As a path: only then the request carries the sign-in.
-        network.loadSound(file.removePrefix(container.api.origin.trimEnd('/'))) { loaded ->
+        val path = file.removePrefix(container.api.origin.trimEnd('/'))
+        // (A network that is closed asks for nothing more.)
+        fun ask(isAgain: Boolean): Unit = network.loadSound(path) { loaded ->
             when (loaded) {
                 is CallLoaded.Samples -> done(loaded.samples)
-                is CallLoaded.Failed ->
-                    if (loaded.mayPass && !isAgain) callTime.after(1000.0) { readPoints(file, isAgain = true, done) } else done(null)
+                is CallLoaded.Failed -> if (loaded.mayPass && !isAgain) callTime.after(1000.0) { ask(isAgain = true) } else done(null)
             }
+        }
+        ask(isAgain = false)
+        return {
+            network.close()
+            if (pointsNetwork === network) pointsNetwork = null
         }
     }
 
@@ -392,9 +400,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         dictationCopies(context).deleteRecursively()
         listen.reset()
         player.close()
+        replyWave.forget()
         pointsNetwork?.close()
         pointsNetwork = null
-        replyWave.forget()
         File(context.cacheDir, "listen").deleteRecursively()
         AudioService.stop(context)
         routing.endRecording()

@@ -93,7 +93,14 @@ class PlaybackPictureTest {
         override fun after(ms: Double, then: () -> Unit) = CallTimer()
     }
 
+    /** The player goes on to the next file. */
+    private fun ChunkQueue.nextPiece() {
+        engine.at = engine.at.first + 1 to 0.1
+        tick()
+    }
+
     private class Engine : QueueEngine {
+        var at = 0 to 0.0
         override var listener: QueueEngine.Listener? = null
         override fun load(urls: List<String>, index: Int, offset: Double) = Unit
         override fun add(url: String) = Unit
@@ -103,10 +110,11 @@ class PlaybackPictureTest {
         override fun pause() = Unit
         override fun setRate(rate: Float) = Unit
         override fun clear() = Unit
-        override fun position(): Pair<Int, Double>? = null
+        override fun position(): Pair<Int, Double>? = at
     }
 
-    private val queue = ChunkQueue(Engine())
+    private val engine = Engine()
+    private val queue = ChunkQueue(engine)
     private val answers = ArrayList<(FloatArray?) -> Unit>()
 
     /** When the sound began, or null while nothing sounds. */
@@ -119,6 +127,7 @@ class PlaybackPictureTest {
     private var atEnd by mutableStateOf(false)
     private var speaksLive = true
     private var playsAtOnce = true
+    private var hasEnough = true
 
     /** Something that does nothing: no server, no microphone, no sound. */
     private fun <T> idle(type: Class<T>): T = type.cast(
@@ -152,8 +161,12 @@ class PlaybackPictureTest {
     private fun show(theme: ThemeChoice = ThemeChoice.DARK, whole: Boolean = false) {
         queue.load(listOf("https://x/a.mp3"), listOf(5.0), title = "Voice", source = ChunkQueue.Source.Voice)
         queue.wave = ReplyWave(
-            time, files = { queue.entries.map { it.url } }, isOn = { speaksLive },
-            sounding = { since?.let { ReplyWave.Sounding(0, time.now - it) } }, read = { _, done -> answers += done },
+            time, files = { queue.entries.map { it.url } }, isOn = { speaksLive }, hasAll = { hasEnough },
+            sounding = { since?.let { ReplyWave.Sounding(engine.at.first, time.now - it) } },
+            read = { _, done ->
+                answers += done
+                return@ReplyWave {}
+            },
         )
         player = queue.state.value.copy(playing = playsAtOnce)
         val model = model()
@@ -209,7 +222,10 @@ class PlaybackPictureTest {
         show()
         assertTrue("it rests at first", isLine() && !isPulse())
         val below = compose.onNodeWithTag("below").getUnclippedBoundsInRoot().top.value
-        pass(700)
+        pass(3000)
+        assertTrue("the player loads", isLine() && !isPulse())
+        since = time.now
+        pass(1000)
         assertTrue("never a line that lies flat while Loore speaks", isPulse() && !isLine())
         assertEquals(below, compose.onNodeWithTag("below").getUnclippedBoundsInRoot().top.value, 0.5f)
         theSoundIsKnown()
@@ -225,6 +241,39 @@ class PlaybackPictureTest {
         assertTrue(isPulse() && !isLine())
         pass(3000)
         assertTrue(isPulse() && !isLine())
+    }
+
+    /** The player loads: the file is read as soon as it has enough, though nothing else on the screen changes. */
+    @Test
+    fun theSoundComesFirst() {
+        hasEnough = false
+        playsAtOnce = false
+        show()
+        pass(2000)
+        assertTrue(answers.isEmpty())
+        hasEnough = true
+        pass(500)
+        assertEquals(1, answers.size)
+    }
+
+    /** A later piece that takes long: the line rests for three seconds of it, then there is the pulse until it is read. */
+    @Test
+    fun aLaterPieceRestsForAMomentOnly() {
+        show()
+        theSoundIsKnown()
+        hasEnough = false
+        queue.append("https://x/b.mp3", 60.0)
+        queue.nextPiece()
+        player = queue.state.value.copy(playing = true, time = 5.1)
+        pass(2500)
+        assertTrue(isLine() && !isPulse())
+        pass(1000)
+        assertTrue(isPulse() && !isLine())
+        hasEnough = true
+        pass(500)
+        answers.removeAt(0)(sound())
+        pass(100)
+        assertTrue(isLine() && !isPulse())
     }
 
     /** An account without live: the page is the one it always was, and nothing is read a second time. */

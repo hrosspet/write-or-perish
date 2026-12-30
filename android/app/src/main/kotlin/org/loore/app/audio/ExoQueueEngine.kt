@@ -139,5 +139,10 @@ class ExoQueueEngine(context: Context, client: OkHttpClient) : QueueEngine {
         return ReplyWave.Sounding(player.currentMediaItemIndex, player.currentPosition.toDouble(), player.playbackParameters.speed)
     }
 
+    /** The player has all of the entry [index], which it plays: reading that once more takes nothing from its sound. */
+    fun hasAll(index: Int): Boolean =
+        player.playbackState == Player.STATE_READY && player.currentMediaItemIndex == index &&
+            player.duration != C.TIME_UNSET && player.bufferedPosition >= player.duration
+
     fun release() = player.release()
 }

@@ -9,9 +9,9 @@ import kotlin.math.floor
 /**
  * The line of a reply that is played from files on the Voice screen, on an account that
  * speaks live (docs/LIVE-CALL.md, "Android"). The sound itself is never led through
- * here. Each file is read a second time into the points that the live line has, one
- * file at a time and only a little ahead, and they are drawn by the player's own place
- * in the file. Nothing is drawn here (`CallLine`).
+ * here. Each file is read a second time into the points that the live line has, when it
+ * plays, and they are drawn by the player's own place in the file. Nothing is drawn here
+ * (`CallLine`).
  */
 class ReplyWave(
     private val time: CallTime,
@@ -19,19 +19,31 @@ class ReplyWave(
     private val files: () -> List<String>,
     /** The account speaks live: replies have this line in place of the pulse. */
     val isOn: () -> Boolean = { true },
+    /** The sound comes first: whether the player has all of the file it plays, and that is this one. */
+    private val hasAll: (index: Int) -> Boolean = { true },
     /** What sounds now, also for the line; null: nothing does. */
     private val sounding: () -> Sounding?,
-    /** Reads a file once more; its points ([pointsOf]), or null when they can't be had. */
-    private val read: (file: String, done: (FloatArray?) -> Unit) -> Unit,
+    /** Reads a file once more: its points ([pointsOf]), or null when they can't be had. The answer breaks it off. */
+    private val read: (file: String, done: (FloatArray?) -> Unit) -> () -> Unit,
 ) : LineSound {
     /** The file [index] at [ms] of it, played [rate] times as fast. */
     data class Sounding(val index: Int, val ms: Double, val rate: Float = 1f)
 
     private val points = HashMap<String, FloatArray>()
     private val asked = HashSet<String>()
-    private var reading: String? = null
 
-    /** Grows with every file that was read, or could not be: then [isKnown] and [hasFailed] may answer anew. */
+    private class Reading(val file: String) {
+        var breakOff: () -> Unit = {}
+    }
+
+    private var reading: Reading? = null
+
+    // For how long the file that plays has sounded without its points, in ms.
+    private var unread: String? = null
+    private var unreadFor = 0.0
+    private var lookedAt = 0.0
+
+    /** Grows when [needsPulse] may answer anew. */
     val known: StateFlow<Int> get() = _known.asStateFlow()
     private val _known = MutableStateFlow(0)
 
@@ -44,30 +56,64 @@ class ReplyWave(
     override val now: Double get() = time.now
 
     /**
-     * Reads what is needed next: the file [index] that plays, then those after it, up to
-     * [AHEAD]. A long reply has many. Those that are gone are forgotten.
+     * Reads the file [index] that plays, once the player has all of it, and none ahead: on
+     * a slow connection that would keep Loore silent between two pieces. What is still
+     * being read when the player needs the connection again, or has gone on, is broken
+     * off. Asked again and again while the reply is on the screen.
      */
     fun prepare(index: Int) {
         val files = files()
         points.keys.retainAll(files.toSet())
         asked.retainAll(files.toSet())
-        if (reading in files) return
-        val next = files.drop(index).take(1 + AHEAD).firstOrNull { it !in asked } ?: return
-        asked += next
-        reading = next
-        read(next) { of ->
-            if (reading == next) reading = null
-            if (of != null && of.isNotEmpty() && next in asked) points[next] = of
-            _known.value += 1
+        val file = files.getOrNull(index)
+        count(file, index)
+        val mayRead = file != null && hasAll(index)
+        reading?.let {
+            if (mayRead && it.file == file) return
+            it.breakOff()
+            asked -= it.file
+            reading = null
+        }
+        if (file == null || !mayRead || !asked.add(file)) return
+        val mine = Reading(file)
+        reading = mine
+        mine.breakOff = read(file) { of ->
+            if (reading === mine) {
+                reading = null
+                if (of != null && of.isNotEmpty()) points[file] = of
+                _known.value += 1
+            }
         }
     }
 
-    /** Whether something of this reply is read. */
-    fun isKnown(): Boolean = files().any(points::containsKey)
+    private fun count(file: String?, index: Int) {
+        val now = time.now
+        val passed = minOf(now - lookedAt, LONGEST_LOOK_MS)
+        lookedAt = now
+        if (file != unread) {
+            unread = file
+            unreadFor = 0.0
+        }
+        if (file == null || file in points || sounding()?.index != index) return
+        val before = takesLong
+        unreadFor += passed
+        if (takesLong != before) _known.value += 1
+    }
 
-    /** The file [index] can't be read: a line would lie flat while Loore speaks. */
-    fun hasFailed(index: Int): Boolean =
-        files().getOrNull(index)?.let { it in asked && it != reading && it !in points } == true
+    private val takesLong: Boolean get() = unreadFor >= if (isKnown) LATER_REST_MS else FIRST_REST_MS
+
+    /** Something of this reply is read. */
+    private val isKnown: Boolean get() = files().any(points::containsKey)
+
+    /**
+     * Whether the pulse has to stand where the line would lie flat while Loore speaks: the
+     * file [index] can't be read, or has sounded for too long without its points.
+     */
+    fun needsPulse(index: Int): Boolean {
+        val file = files().getOrNull(index) ?: return false
+        if (file in points) return false
+        return (file in asked && reading?.file != file) || (file == unread && takesLong)
+    }
 
     /** The line takes the pulse's place now, and the pulse goes out ahead of it. */
     fun begin() {
@@ -78,9 +124,10 @@ class ReplyWave(
     }
 
     fun forget() {
+        reading?.breakOff?.invoke()
+        reading = null
         points.clear()
         asked.clear()
-        reading = null
     }
 
     private fun moment(time: Double): Long = floor(time / CallWave.POINT_MS).toLong()
@@ -160,8 +207,13 @@ class ReplyWave(
     }
 
     companion object {
-        /** So many files after the one that plays are read ahead (as on the web). A piece is some seconds long. */
-        const val AHEAD = 1
+        // INTRODUCED HEURISTICS (the web's): so long of its sound a piece may lie flat while
+        // it isn't read, the first one of a reply and a later one.
+        const val FIRST_REST_MS = 700.0
+        const val LATER_REST_MS = 3000.0
+
+        /** Between two looks no more than this counts: the screen was off. */
+        private const val LONGEST_LOOK_MS = 500.0
 
         fun pointsOf(samples: FloatArray, rate: Int = CallVoice.RATE): FloatArray = Points(rate).apply { add(samples) }.all()
     }

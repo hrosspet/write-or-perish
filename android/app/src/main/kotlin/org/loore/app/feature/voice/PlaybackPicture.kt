@@ -1,5 +1,6 @@
 package org.loore.app.feature.voice
 
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -23,8 +24,8 @@ import org.loore.core.call.ReplyWave
 // sound away in this time (a phone shows about 3 s of it), and the page is as today.
 private const val AT_REST_MS = 3000L
 
-/** And so long it rests at the first word while nothing of the reply is read yet. */
-private const val FIRST_LOOK_MS = 700L
+/** So often it is looked whether the file that plays may be read. */
+private const val ASKS_MS = 100L
 
 /**
  * What moves over the player's buttons while Loore speaks. On an account that speaks
@@ -38,9 +39,9 @@ internal fun PlaybackPicture(player: ChunkQueue.Snapshot, queue: ChunkQueue, atE
 }
 
 /**
- * The line rests as soon as the player is there, when it is paused, and where a piece's
- * sound isn't read yet. The pulse and its bars are shown for a piece that can't be read,
- * and as long as nothing of the reply is: never a line that lies flat while Loore speaks.
+ * The line rests as soon as the player is there, when it is paused, and for a moment
+ * where a piece isn't read yet. The pulse and its bars are shown for a piece that can't
+ * be read, or takes long: never a line that lies flat while Loore speaks.
  */
 @Composable
 private fun ReplyPicture(wave: ReplyWave, player: ChunkQueue.Snapshot, queue: ChunkQueue, atEnd: Boolean) {
@@ -48,9 +49,15 @@ private fun ReplyPicture(wave: ReplyWave, player: ChunkQueue.Snapshot, queue: Ch
     // (The snapshot is new with every step of the player, and with it the file.)
     val index = queue.currentIndex
     val isOver = atEnd && !player.playing
-    LaunchedEffect(wave, known, player.entryCount, index, isOver) { if (!isOver) wave.prepare(index) }
-    val hasFailed = known >= 0 && wave.hasFailed(index)
-    val speaksUnread = player.playing && !player.waitingForChunks && !wave.isKnown()
+    LaunchedEffect(wave, isOver) {
+        while (!isOver) {
+            // With the screen's pictures: nothing is read while nobody can see it.
+            withInfiniteAnimationFrameNanos { }
+            wave.prepare(queue.currentIndex)
+            delay(ASKS_MS)
+        }
+    }
+    val needsPulse = known >= 0 && wave.needsPulse(index)
     var isLine by rememberSaveable { mutableStateOf(!isOver) }
     var hasBegun by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(wave) {
@@ -58,22 +65,14 @@ private fun ReplyPicture(wave: ReplyWave, player: ChunkQueue.Snapshot, queue: Ch
         hasBegun = true
         onDispose { }
     }
-    LaunchedEffect(isOver, hasFailed, speaksUnread) {
-        when {
-            isOver -> {
-                // The last sound is on its way out.
-                if (isLine) delay(AT_REST_MS)
-                isLine = false
-            }
-            hasFailed -> isLine = false
-            speaksUnread -> {
-                delay(FIRST_LOOK_MS)
-                isLine = false
-            }
-            !isLine -> {
-                wave.begin()
-                isLine = true
-            }
+    LaunchedEffect(isOver, needsPulse) {
+        if (isOver) {
+            // The last sound is on its way out.
+            if (isLine) delay(AT_REST_MS)
+            isLine = false
+        } else {
+            if (!needsPulse && !isLine) wave.begin()
+            isLine = !needsPulse
         }
     }
     if (isLine) {
