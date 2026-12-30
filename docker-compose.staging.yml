@@ -38,12 +38,9 @@ services:
       - SEMANTIC_SEARCH_AGENTIC=true
       # First letters (docs/experiments/FIRST-LETTERS.md).
       - COHORT_V1=true
-      # The live conversation, Circles and Introductions, for everyone.
+      # The live conversation, for everybody on staging.
       - LIVE_CALL_V1=true
       - LIVE_CALL_FOR_ALL=true
-      - CIRCLES_V1=true
-      - INTRODUCTIONS_V1=true
-      - INTRODUCTIONS_FOR_ALL=true
       # Loore's voice: Microsoft's where .env.staging has its key, else OpenAI's
       # (docs/SPEECH-AZURE.md). A TTS_ENGINE there wins, e.g. `speech`.
       - TTS_ENGINE=${TTS_ENGINE:-${AZURE_SPEECH_KEY:+azure}}
@@ -95,9 +92,6 @@ services:
       - COHORT_V1=true
       - LIVE_CALL_V1=true
       - LIVE_CALL_FOR_ALL=true
-      - CIRCLES_V1=true
-      - INTRODUCTIONS_V1=true
-      - INTRODUCTIONS_FOR_ALL=true
       # As the backend: one voice for everything that speaks.
       - TTS_ENGINE=${TTS_ENGINE:-${AZURE_SPEECH_KEY:+azure}}
       - AZURE_SPEECH_KEY=${AZURE_SPEECH_KEY:-}
