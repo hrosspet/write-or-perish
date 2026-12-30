@@ -64,8 +64,7 @@ struct VoiceView: View {
         ZStack(alignment: .topTrailing) {
             if showsLiveScreen {
                 LiveScreen(voice: voice, call: app.audio.call,
-                           question: Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId),
-                           elapsed: voice.elapsed)
+                           question: Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
             } else {
             GeometryReader { viewport in
                 ScrollView {

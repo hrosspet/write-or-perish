@@ -13,7 +13,6 @@ struct LiveScreen: View {
     let call: CallController
     /// What the screen asked, until somebody speaks.
     let question: String
-    let elapsed: Double
 
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.dynamicTypeSize) private var textSize
@@ -39,7 +38,7 @@ struct LiveScreen: View {
                             sound(state, left.size.height).frame(width: left.size.width)
                         }
                         .frame(maxHeight: soundHeight)
-                        LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
+                        LiveButtons(voice: voice, call: call, state: state)
                             // INTRODUCED HEURISTIC: larger, the word above Stop would push it
                             // below the edge of a small phone.
                             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -51,7 +50,7 @@ struct LiveScreen: View {
                 VStack(spacing: 0) {
                     LiveRoom(alignment: .bottom, showsEnd: hasWords || explains(state)) { said(state) }
                     sound(state, soundHeight)
-                    LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
+                    LiveButtons(voice: voice, call: call, state: state)
                         .frame(maxHeight: .infinity, alignment: .top)
                 }
             }
@@ -254,7 +253,6 @@ private struct LiveButtons: View {
     let voice: VoiceTurnController
     let call: CallController
     let state: LiveState
-    let elapsed: Double
     @State private var saidAloud: LiveState?
     /// Stop stands where Record was: the second tap of a double tap on Record is no
     /// Stop, as on the web. INTRODUCED HEURISTIC: 0.4 s.
@@ -271,13 +269,7 @@ private struct LiveButtons: View {
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
                     .accessibilityIdentifier("call.state")
-                if !call.isOn, state != .starting {
-                    Text(AudioTimeFormat.recording(elapsed))
-                        .font(LooreFont.sans(15.2, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("voice.elapsed")
-                }
+                if !call.isOn, state != .starting { Elapsed(voice: voice) }
             }
             .frame(minHeight: 50, alignment: .top)
             .padding(.bottom, 6)
@@ -350,8 +342,22 @@ private struct LiveButtons: View {
 
 }
 
-/// Where Loore's voice is heard. A view of its own: the buttons beside it are drawn anew
-/// several times a second, and an open menu must not be, or a tap on it can be lost.
+/// The recording's time. A view of its own, as only it is drawn anew several times a
+/// second: with the rest of the screen the open menu was, and a tap on it could be lost.
+private struct Elapsed: View {
+    let voice: VoiceTurnController
+
+    var body: some View {
+        Text(AudioTimeFormat.recording(voice.elapsed))
+            .font(LooreFont.sans(15.2, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .monospacedDigit()
+            .accessibilityIdentifier("voice.elapsed")
+    }
+}
+
+/// Where Loore's voice is heard. A view of its own too: what the person hears and says
+/// changes the buttons beside it.
 private struct PlaceMenu: View {
     let call: CallController
 
