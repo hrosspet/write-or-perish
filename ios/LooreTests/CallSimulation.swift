@@ -580,6 +580,7 @@ final class CallSimulation {
             cut()
             return CallLater(number)
         }
+        func answered() {}
         func stop() -> CallLater<Bool> {
             if isOn {
                 isOn = false

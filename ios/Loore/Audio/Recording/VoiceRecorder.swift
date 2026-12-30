@@ -26,7 +26,7 @@ final class VoiceRecorder: VoiceRecording {
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
     var onSourceFailed: (() -> Void)?
-    var onGap: ((_ seconds: Double, _ goesOn: Bool) -> Void)?
+    var onGap: ((_ seconds: Double, _ place: RecordingGap) -> Void)?
     var onEncoderStopped: (() -> Void)?
     /// Sees every chunk in order (dictation keeps a local copy for "Save audio").
     var chunkObserver: ((RecordedChunk) -> Void)?
@@ -82,7 +82,10 @@ final class VoiceRecorder: VoiceRecording {
     private var failures: [Date] = []
     /// Seconds that are in no piece, and nobody was told.
     private var unsaid = 0.0
-    /// Of the failed writer's, those before a live conversation's last turn, which has them.
+    /// Those before a live conversation's last turn: they are in the thread once it is
+    /// answered. If it is refused, the recording has to say it all.
+    private var unsaidBefore = 0.0
+    /// And of the failed writer's.
     private var missingBefore = 0.0
     private var isHeldForEncoder = false
     /// INTRODUCED HEURISTICS (#1089). A shorter gap isn't said: about as much stays in the
@@ -150,7 +153,7 @@ final class VoiceRecorder: VoiceRecording {
         cancel()
         inbox = ChunkInbox()
         queued = 0
-        (failures, unsaid, missingBefore, isHeldForEncoder) = ([], 0, 0, false)
+        (failures, unsaid, unsaidBefore, missingBefore, isHeldForEncoder) = ([], 0, 0, 0, false)
         self.sessionId = sessionId
         let token = UUID()
         ownerToken = token
@@ -259,7 +262,7 @@ final class VoiceRecorder: VoiceRecording {
         writer = new
         (unsaid, missingBefore) = (unsaid + missing, 0)
         recordingLog.note("a new encoder; \(String(format: "%.1f", missing)) s are missing")
-        sayGap(goesOn: true)
+        sayGap(.goesOn)
         return true
     }
 
@@ -271,9 +274,9 @@ final class VoiceRecorder: VoiceRecording {
 
     /// Beside a live conversation nothing is said: its words don't come from here. If the
     /// recording has to go on alone, it is said then (`goOn`).
-    private func sayGap(goesOn: Bool) {
+    private func sayGap(_ place: RecordingGap) {
         guard !isOnlyStored, unsaid >= Self.shortestGap else { return }
-        onGap?(unsaid, goesOn)
+        onGap?(unsaid, place)
         unsaid = 0
     }
 
@@ -281,17 +284,20 @@ final class VoiceRecorder: VoiceRecording {
     private func sayEnd() {
         let missing = secondsMissing
         if missing > 0 { recordingLog.note("the last \(String(format: "%.1f", missing)) s are missing") }
+        let isWithin = unsaid >= Self.shortestGap
         unsaid += missing
-        sayGap(goesOn: false)
+        sayGap(isWithin ? .within : .end)
     }
 
     /// The web's sentence (`useStreamingTranscription`), and the same for the end.
-    static func gapMessage(_ seconds: Double, goesOn: Bool) -> String {
+    static func gapMessage(_ seconds: Double, _ place: RecordingGap) -> String {
         let whole = max(1, Int(seconds.rounded()))
         let long = whole == 1 ? "1 second" : whole < 90 ? "\(whole) seconds" : "\(Int((seconds / 60).rounded())) minutes"
-        return goesOn
-            ? "The recording stopped for about \(long) and goes on now. What you said in that time was not recorded."
-            : "The recording stopped about \(long) before the end. What you said in that time was not recorded."
+        switch place {
+        case .goesOn: return "The recording stopped for about \(long) and goes on now. What you said in that time was not recorded."
+        case .end: return "The recording stopped about \(long) before the end. What you said in that time was not recorded."
+        case .within: return "About \(long) of what you said \(whole == 1 ? "was" : "were") not recorded."
+        }
     }
 
     static let encoderStoppedMessage = "Recording paused — the phone stopped recording. Press Resume to continue."
@@ -354,6 +360,7 @@ final class VoiceRecorder: VoiceRecording {
         try source.resume()
         gate.set(open: true)
         recordingLog.note("recorder resume")
+        sayGap(.goesOn)
     }
 
     func interrupt() {
@@ -381,10 +388,12 @@ final class VoiceRecorder: VoiceRecording {
     /// The same for a turn: it has what was said until now, also what is in no piece.
     fileprivate func cutForTurn() -> Int {
         if gate.isOpen, writerFailed { _ = renewWriter() }
-        unsaid = 0
+        (unsaid, unsaidBefore) = (0, unsaidBefore + unsaid + secondsMissing)
         if let writer, writer.hasFailed { missingBefore = writer.secondsNotOut }
         return cut()
     }
+
+    fileprivate func turnAnswered() { unsaidBefore = 0 }
 
     /// Stop: nothing more is recorded. True when the last piece is queued.
     fileprivate func endSound() -> CallLater<Bool> {
@@ -429,9 +438,11 @@ final class VoiceRecorder: VoiceRecording {
     func goOn() {
         guard live != nil else { return }
         live = .alone
+        (unsaid, unsaidBefore) = (unsaid + unsaidBefore, 0)
+        // Paused: said at Resume. After Stop: with what else is missing (`sayEnd`).
         guard source != nil, gate.isOpen else { return }
         needEncoder()
-        sayGap(goesOn: true)
+        sayGap(.goesOn)
     }
 
     private func needEncoder() {
@@ -655,6 +666,7 @@ private final class RecorderAlong: CallAlong {
         return CallLater(last)
     }
 
+    func answered() { mine?.turnAnswered() }
     func stop() -> CallLater<Bool> { mine?.endSound() ?? CallLater(true) }
     func saved() -> CallLater<Bool> { mine?.saved() ?? CallLater(false) }
     func discard() { recorder?.onDiscard?(sessionId) }

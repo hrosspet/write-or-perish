@@ -52,6 +52,16 @@ enum TTSTriggerOutcome: Equatable {
     case started
 }
 
+/// Where a recording lacks what was said (#1089).
+enum RecordingGap {
+    /// Before now, and a new encoder records.
+    case goesOn
+    /// Its end.
+    case end
+    /// Somewhere in a recording that is over.
+    case within
+}
+
 /// The recorder as the turn sees it (live: `VoiceRecorder`).
 @MainActor
 protocol VoiceRecording: AnyObject {
@@ -69,8 +79,7 @@ protocol VoiceRecording: AnyObject {
     /// capture is held, as after an interruption.
     var onSourceFailed: (() -> Void)? { get set }
     /// The encoder has failed, and so much of what was said is in no piece (#1089).
-    /// `goesOn`: a new one records; false: it was the recording's end.
-    var onGap: ((_ seconds: Double, _ goesOn: Bool) -> Void)? { get set }
+    var onGap: ((_ seconds: Double, _ place: RecordingGap) -> Void)? { get set }
     /// No new encoder goes on: capture is held, as after an interruption. What is missing
     /// is said at Resume or Stop.
     var onEncoderStopped: (() -> Void)? { get set }

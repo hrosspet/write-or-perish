@@ -356,7 +356,7 @@ final class VoiceTurnController {
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
-        recorder.onGap = { [weak self] seconds, goesOn in self?.missesSound(seconds, goesOn) }
+        recorder.onGap = { [weak self] seconds, place in self?.missesSound(seconds, place) }
         recorder.onEncoderStopped = { [weak self] in
             guard let self, self.state == .recording else { return }
             self.holdForInterruption(VoiceRecorder.encoderStoppedMessage)
@@ -1056,8 +1056,8 @@ final class VoiceTurnController {
 
     /// The encoder failed, and a part of what was said was not recorded (#1089). The message
     /// stays until dismissed: Voice is used hands-free.
-    private func missesSound(_ seconds: Double, _ goesOn: Bool) {
-        notices.lastingToast(VoiceRecorder.gapMessage(seconds, goesOn: goesOn))
+    private func missesSound(_ seconds: Double, _ place: RecordingGap) {
+        notices.lastingToast(VoiceRecorder.gapMessage(seconds, place))
         audio.playErrorSound()
     }
 

@@ -46,7 +46,7 @@ private final class Gate: @unchecked Sendable {
 @MainActor
 private final class Gaps {
     var held = 0
-    var all: [(seconds: Double, goesOn: Bool)] = []
+    var all: [(seconds: Double, place: RecordingGap)] = []
 }
 
 /// A test upload queue whose fake server stores every chunk.
@@ -308,7 +308,7 @@ final class RecordingLeaveTests: XCTestCase {
         recorder.breakEncoder()
         await wait("said") { !gaps.all.isEmpty }
         XCTAssertEqual(gaps.all.first?.seconds ?? 0, 2, accuracy: 0.6, "only what was in no piece")
-        XCTAssertEqual(gaps.all.first?.goesOn, true)
+        XCTAssertEqual(gaps.all.first?.place, .goesOn)
         XCTAssertGreaterThanOrEqual(recorder.elapsed, 3, "the clock goes on")
         let then = recorder.elapsed
         await wait("1.5 s with the new one") { recorder.elapsed >= then + 1.5 }
@@ -329,7 +329,7 @@ final class RecordingLeaveTests: XCTestCase {
         recorder.breakEncoder()
         let outcome = await recorder.stop()
         XCTAssertEqual(outcome.produced, 0)
-        XCTAssertEqual(gaps.all.map(\.goesOn), [false])
+        XCTAssertEqual(gaps.all.map(\.place), [.end])
         XCTAssertEqual(gaps.all.first?.seconds ?? 0, 2, accuracy: 0.6)
     }
 
@@ -368,18 +368,19 @@ final class RecordingLeaveTests: XCTestCase {
         // Resume tries once more, and what was missing is said then.
         try recorder.resume()
         XCTAssertEqual(gaps.all.count, VoiceRecorder.failuresAllowed.count)
-        XCTAssertEqual(gaps.all.last?.goesOn, true)
+        XCTAssertEqual(gaps.all.last?.place, .goesOn)
         let then = recorder.elapsed
         await wait("1 s more recorded") { recorder.elapsed >= then + 1 }
         recorder.cancel()
     }
 
     func testTheSentences() {
-        XCTAssertEqual(VoiceRecorder.gapMessage(0.7, goesOn: true),
+        XCTAssertEqual(VoiceRecorder.gapMessage(0.7, .goesOn),
                        "The recording stopped for about 1 second and goes on now. What you said in that time was not recorded.")
-        XCTAssertEqual(VoiceRecorder.gapMessage(12.4, goesOn: false),
+        XCTAssertEqual(VoiceRecorder.gapMessage(12.4, .end),
                        "The recording stopped about 12 seconds before the end. What you said in that time was not recorded.")
-        XCTAssertEqual(VoiceRecorder.gapMessage(125, goesOn: true),
+        XCTAssertEqual(VoiceRecorder.gapMessage(4, .within), "About 4 seconds of what you said were not recorded.")
+        XCTAssertEqual(VoiceRecorder.gapMessage(125, .goesOn),
                        "The recording stopped for about 2 minutes and goes on now. What you said in that time was not recorded.")
     }
 
@@ -599,13 +600,14 @@ final class RecordingAlongTests: XCTestCase {
         recorder.breakEncoder()
         await wait("a new encoder's sound") { recorder.elapsed >= 2 }
         _ = await known(along.next()) // a turn has all that
+        along.answered()
         await wait("2 s more") { recorder.elapsed >= 4 }
         recorder.breakEncoder()
         await wait("and more") { recorder.elapsed >= 5 }
         XCTAssertTrue(said.all.isEmpty)
 
         recorder.goOn()
-        XCTAssertEqual(said.all.map(\.goesOn), [true])
+        XCTAssertEqual(said.all.map(\.place), [.goesOn])
         XCTAssertEqual(said.all.first?.seconds ?? 0, 2, accuracy: 0.6)
         let outcome = await recorder.stop()
         XCTAssertEqual(outcome.failed, [])
@@ -625,11 +627,12 @@ final class RecordingAlongTests: XCTestCase {
         await wait("the microphone goes on") { recorder.elapsed >= 2 }
         XCTAssertEqual(said.held, 0)
         _ = await known(along.next())
+        along.answered()
         await wait("1.5 s after the turn") { recorder.elapsed >= 3.5 }
 
         recorder.refusesEncoders = false
         recorder.goOn()
-        XCTAssertEqual(said.all.map(\.goesOn), [true])
+        XCTAssertEqual(said.all.map(\.place), [.goesOn])
         XCTAssertEqual(said.all.first?.seconds ?? 0, 1.5, accuracy: 0.6, "since the turn")
         XCTAssertEqual(said.held, 0)
         let then = recorder.elapsed
@@ -653,8 +656,55 @@ final class RecordingAlongTests: XCTestCase {
 
         recorder.refusesEncoders = false
         try recorder.resume()
-        XCTAssertEqual(said.all.map(\.goesOn), [true])
+        XCTAssertEqual(said.all.map(\.place), [.goesOn])
         recorder.cancel()
+    }
+
+    /// The turn that had the words was refused: only the recording has them now, and lacks some.
+    func testATurnThatIsRefusedLeavesTheRecordingItsGap() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("2 s") { recorder.elapsed >= 2 }
+        recorder.breakEncoder()
+        await wait("a new encoder's sound") { recorder.elapsed >= 3 }
+        _ = await known(along.next())
+        recorder.goOn()
+        XCTAssertEqual(said.all.map(\.place), [.goesOn])
+        XCTAssertEqual(said.all.first?.seconds ?? 0, 2, accuracy: 0.6)
+        recorder.cancel()
+    }
+
+    /// It takes over while it is muted: said at Unmute or Resume.
+    func testTakenOverWhileMutedTheGapIsSaidAtResume() async throws {
+        let recorder = recorder()
+        _ = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("2 s") { recorder.elapsed >= 2 }
+        recorder.breakEncoder()
+        await wait("a new encoder's sound") { recorder.elapsed >= 3 }
+        recorder.mute(true)
+        recorder.goOn()
+        XCTAssertTrue(said.all.isEmpty)
+        try recorder.resume()
+        XCTAssertEqual(said.all.map(\.place), [.goesOn])
+        recorder.cancel()
+    }
+
+    /// Stop makes the recording answer, and it lacks something in the middle.
+    func testAGapInARecordingThatStopEnds() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("2 s") { recorder.elapsed >= 2 }
+        recorder.breakEncoder()
+        await wait("a new encoder's sound") { recorder.elapsed >= 3 }
+        _ = await known(along.stop())
+        recorder.goOn()
+        XCTAssertTrue(said.all.isEmpty)
+        _ = await recorder.stop()
+        XCTAssertEqual(said.all.map(\.place), [.within])
+        XCTAssertEqual(said.all.first?.seconds ?? 0, 2, accuracy: 0.6)
     }
 
     /// Mute is pressed before anybody hears of the failure.

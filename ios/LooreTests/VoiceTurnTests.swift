@@ -161,6 +161,7 @@ final class FakeAlong: CallAlong {
     let sessionId: String
     init(sessionId: String) { self.sessionId = sessionId }
     func next() -> CallLater<Int> { CallLater(0) }
+    func answered() {}
     func stop() -> CallLater<Bool> { CallLater(true) }
     func saved() -> CallLater<Bool> { CallLater(true) }
     func discard() {}
@@ -173,7 +174,7 @@ final class FakeRecorder: VoiceRecording {
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
     var onSourceFailed: (() -> Void)?
-    var onGap: ((_ seconds: Double, _ goesOn: Bool) -> Void)?
+    var onGap: ((_ seconds: Double, _ place: RecordingGap) -> Void)?
     var onEncoderStopped: (() -> Void)?
     var outcome = ChunkUploader.Outcome(produced: 2, stored: 2, failed: [], fatalMessage: nil)
     var startError: Error?
@@ -1555,10 +1556,10 @@ final class VoiceTurnTests: XCTestCase {
         turn.start()
         await wait("recording") { turn.state == .recording }
 
-        recorder.onGap?(12, true)
+        recorder.onGap?(12, .goesOn)
 
         XCTAssertEqual(turn.state, .recording)
-        XCTAssertEqual(notices.lasting, [VoiceRecorder.gapMessage(12, goesOn: true)])
+        XCTAssertEqual(notices.lasting, [VoiceRecorder.gapMessage(12, .goesOn)])
         XCTAssertEqual(errorSounds, 1)
         XCTAssertFalse(turn.hasError)
     }
