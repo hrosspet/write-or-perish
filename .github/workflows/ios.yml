@@ -134,7 +134,7 @@ jobs:
       - name: The person's voice, and what the stand-in server needs
         run: |
           python3 ios/scripts/call_folder.py "$CALL"
-          cd frontend && npm ci --ignore-scripts --no-audit --no-fund
+          cd frontend && npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
 
       - name: Install XcodeGen
         run: brew install xcodegen
