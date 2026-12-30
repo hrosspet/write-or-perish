@@ -2420,6 +2420,38 @@ describe('the sound is behind', () => {
     expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'slow', parentId: 5 });
   });
 
+  test('who speaks for minutes is not taken for silent, though no word comes', () => {
+    const c = call();
+    for (let i = 0; i < 8; i += 1) {
+      c.send('sound', { since: 80 });
+      slowly(c, 28000);
+      c.send('silence', { since: 0 });
+      slowly(c, 250);
+    }
+    expect(c.count('over')).toBe(0);
+  });
+
+  test('nor who is understood from the recording every time', () => {
+    const c = call();
+    for (let i = 1; i <= 30; i += 1) {
+      c.send('sound', { since: 80 });
+      c.wait(6000);
+      c.send('silence', { since: 0 });
+      c.wait(400);
+      c.send('words', { segment: i, text: '', final: true, lost: true });
+      c.wait(RULES.LONG_PAUSE_MS);
+      expect(c.last('turn')).toMatchObject({ missing: true });
+      c.send('answered', {
+        key: c.last('turn').key, entryId: 11, replyId: 11 + i, text: `This is sentence ${i}.`,
+      });
+      c.send('listening', { replyId: 11 + i }); // the model waits for the rest
+      c.wait(100);
+    }
+    expect(c.turns()).toHaveLength(30);
+    expect(c.now()).toBeGreaterThan(1000000 + RULES.NOBODY_SPOKE_MS + 20000);
+    expect([c.count('over'), c.count('finish')]).toEqual([0, 0]);
+  });
+
   test('so does it when somebody has waited half a minute for the line in all', () => {
     // *exchanges*: how long each answer takes to be on its way, in ms.
     const waits = (each, { isHeard = false } = {}) => {

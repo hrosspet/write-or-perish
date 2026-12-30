@@ -726,6 +726,8 @@ export async function simulateCall(seed, options = {}) {
   const over = [];
   let state = null;
   let isAlone = false; // the recording goes on without the call
+  let ended = false;
+  let endedItselfAt = null; // the call, without anybody pressing Stop
   // The usual Stop of a recording.
   const stopRecording = async () => {
     isAlone = false;
@@ -758,6 +760,8 @@ export async function simulateCall(seed, options = {}) {
     onOver(how) {
       over.push(how);
       note('OVER', how);
+      const isOver = how.reason !== 'recording' || how.why === 'finalize';
+      if (isOver && !ended) endedItselfAt = Date.now() - beganAt;
       if (how.reason !== 'recording') tape.on = false;
       else if (how.why === 'finalize') stopRecording();
       else isAlone = true;
@@ -775,7 +779,6 @@ export async function simulateCall(seed, options = {}) {
       muted = false; note('UNMUTES'); session.mute(false);
     }]);
   }
-  let ended = false;
   const endCall = () => {
     ended = true;
     note('ENDS', o.end);
@@ -879,6 +882,10 @@ export async function simulateCall(seed, options = {}) {
   const order = entries.flatMap(({ text }) => numbersIn(text));
   if (order.some((n, i) => i && n < order[i - 1])) problems.push(`ORDER ${order}`);
   if (isStillOn) problems.push('MICROPHONE ON');
+  // Nobody has spoken for three minutes: only then does it end by itself.
+  const speaksLast = spoken.some((word) => word.frames && endedItselfAt !== null
+    && word.from <= endedItselfAt && word.from > endedItselfAt - 60000);
+  if (speaksLast) problems.push(`ENDED ITSELF at ${endedItselfAt}`);
   if (socketsLeft) problems.push('SOCKET OPEN');
   if (server.requests.length !== requestsThen) problems.push('REQUESTS GO ON');
   if (requestsDuring > 45 + 14 * exchanges.length) problems.push(`REQUESTS ${requestsDuring}`);

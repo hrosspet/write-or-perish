@@ -1036,8 +1036,9 @@ export function createEngine({
       }
     }
 
-    // Without the transcription there are no words, but somebody speaks.
-    if (voice && offlineSince !== null) lastActivity = now;
+    // Without the transcription, or before it has the sound, there are no words,
+    // but somebody speaks.
+    if (voice && (offlineSince !== null || behind > RULES.BEHIND_MS)) lastActivity = now;
     const busy = entry.posting ? !entry.posting.trouble : !!reply;
     if (!busy && now - lastActivity >= RULES.NOBODY_SPOKE_MS) {
       // What Loore promised is not lost with the silence, nor what it could
@@ -1059,6 +1060,7 @@ export function createEngine({
     entry.posting = null;
     numbers.forEach((n) => { segments.get(n).unheard = false; });
     if (!text) return;
+    lastActivity = now;
     // Its words from the recording, for all of its segments: what the
     // transcription still says of them would double them. So would the segment
     // after them, when their sound was sent again with it: *fixed* is what
@@ -1123,8 +1125,10 @@ export function createEngine({
         if (wordless >= RULES.WORDLESS) falseAlarm();
       }
       // Its recording is on its way to be transcribed: that brings them.
-      if (entry.posting && entry.posting.missing
-        && entry.posting.segments.includes(number)) return;
+      if (entry.posting && entry.posting.missing && entry.posting.segments.includes(number)) {
+        if (gained > before) lastActivity = now;
+        return;
+      }
       judge(segment);
     },
     offline({ starting: isStarting = false }) {
