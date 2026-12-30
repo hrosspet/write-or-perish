@@ -863,6 +863,34 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(turn.threadParentId, 110)
     }
 
+    /// A change that Loore has promised is refused, or a piece of the recording never came, and
+    /// there is no entry: it is said, and Record is there.
+    func testAWarningThatComesAloneIsSaid() async throws {
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"sid-1","streaming_status":"completed","content":"","chunks":[],"warning":"A piece never came."}
+            """#)]
+        await stopAfterAnAnswer()
+        live.over(.recording(.finalize), parentId: 60, node: 60)
+        await wait("said") { !notices.toasts.isEmpty }
+        XCTAssertEqual(notices.toasts, ["A piece never came."])
+        XCTAssertEqual(turn.state, .idle)
+        XCTAssertFalse(turn.isClosing)
+        XCTAssertFalse(turn.hasError)
+        XCTAssertEqual(turn.threadParentId, 60)
+        XCTAssertFalse(backend.log.contains("legacy"))
+
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"sid-1","streaming_status":"completed","content":"","chunks":[],
+             "warning":"The limit.","warning_code":"monthly_spend_limit_reached"}
+            """#)]
+        await stopAfterAnAnswer()
+        live.over(.recording(.finalize), parentId: 60, node: 60)
+        await wait("said") { notices.toasts.count == 2 }
+        XCTAssertEqual(notices.toasts.last, "The limit.")
+        await wait("aloud, too") { audio.events.contains { $0.contains(SpokenRefusal.usageLimit.text) } }
+        XCTAssertEqual(turn.phase, .ready)
+    }
+
     // MARK: It ends by itself, and leaving
 
     func testNobodySpoke() async {

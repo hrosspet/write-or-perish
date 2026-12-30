@@ -1238,7 +1238,9 @@ final class VoiceTurnController {
         let hasText = !status.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // After a live conversation there may be an answer without new words, or an
         // entry that got none.
-        if !hasText, !(ranAlong && (status.llmNodeId != nil || status.userNodeId != nil || status.closing)) {
+        // Or a warning alone: a promised change is refused, or the sound never came.
+        if !hasText, status.warning == nil,
+           !(ranAlong && (status.llmNodeId != nil || status.userNodeId != nil || status.closing)) {
             finishQuietly()
             return
         }
@@ -1247,7 +1249,9 @@ final class VoiceTurnController {
         if let warning = status.warning, !status.closing {
             // Only the reply was skipped: the recording is saved as an entry.
             // A failure note alone is the server's "no text" entry (#513).
-            entrySaved(noText: status.content.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("*Note:"))
+            if hasText || status.userNodeId != nil {
+                entrySaved(noText: status.content.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("*Note:"))
+            }
             notices.toast(warning, duration: 8)
             if ThreadLength.isRefusal(status.warningCode) {
                 // This recording took the thread past its limit (#648): said
