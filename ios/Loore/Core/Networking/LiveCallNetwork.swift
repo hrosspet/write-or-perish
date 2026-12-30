@@ -117,6 +117,24 @@ final class LiveCallNetwork: CallPhoneNetwork {
     /// A reply's speech part, decoded at once (`CallPlayer`): nothing of it is
     /// written to the phone's storage.
     func loadSound(_ url: String) async -> CallPlayer.Loaded {
+        switch await file(url) {
+        case .failed(let mayPass): return .failed(mayPass: mayPass)
+        case .here(let data):
+            // Beside the main thread: a long part takes longer than a picture on the screen.
+            let decoded = await Task.detached(priority: .userInitiated) { CallSoundFile.samples(data) }.value
+            return decoded.map { .samples($0) } ?? .failed(mayPass: false)
+        }
+    }
+
+    /// The same for the line of a reply that the usual player says (`ReplyLine`).
+    func loadPoints(_ url: String) async -> SpeechPoints? {
+        guard case .here(let data) = await file(url) else { return nil }
+        return await Task.detached(priority: .userInitiated) { SpeechPoints(data) }.value
+    }
+
+    private enum File { case here(Data), failed(mayPass: Bool) }
+
+    private func file(_ url: String) async -> File {
         do {
             let data: Data
             let http: HTTPURLResponse
@@ -132,10 +150,7 @@ final class LiveCallNetwork: CallPhoneNetwork {
             guard (200..<300).contains(http.statusCode) else {
                 return .failed(mayPass: http.statusCode == 408 || http.statusCode == 429 || http.statusCode >= 500)
             }
-            // Beside the main thread: a long part takes longer than a picture on the screen.
-            let decoded = await Task.detached(priority: .userInitiated) { CallSoundFile.samples(data) }.value
-            guard let samples = decoded else { return .failed(mayPass: false) }
-            return .samples(samples)
+            return .here(data)
         } catch {
             return .failed(mayPass: true)
         }

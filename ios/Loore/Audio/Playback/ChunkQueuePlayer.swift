@@ -333,6 +333,16 @@ final class ChunkQueuePlayer {
 
     var currentChapterIndex: Int? { math.chapterIndex(at: cumulativeTime, chapters: chapters) }
 
+    /// What is heard at this moment, more exactly than `cumulativeTime`; nil while nothing
+    /// is (paused, loading, between two pieces).
+    var sounding: ReplyLine.Place? {
+        guard player.timeControlStatus == .playing, let item = player.currentItem,
+              let index = itemIndex[ObjectIdentifier(item)], index < entries.count else { return nil }
+        let seconds = CMTimeGetSeconds(item.currentTime())
+        guard seconds.isFinite else { return nil }
+        return ReplyLine.Place(url: entries[index].url, seconds: seconds, rate: Double(rate))
+    }
+
     // MARK: Internals
 
     private func startPlayer() {

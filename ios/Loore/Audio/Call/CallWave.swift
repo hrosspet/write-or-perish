@@ -48,6 +48,9 @@ final class CallWave {
     private var looresLevel = Level()
     /// Loore's voice as it left the phone: its last samples, at 24 kHz.
     var latest: ((Int) -> [Float])?
+    /// The same where the usual player says it (`ReplyLine`): the highest or the lowest
+    /// sample of the 20 ms until so many ms ago.
+    var said: ((_ before: Double, _ highest: Bool) -> Float)?
 
     init(time: CallTime) { self.time = time }
 
@@ -124,6 +127,13 @@ final class CallWave {
                 loore[slot(at)] = value
                 looreAt[slot(at)] = at
                 if abs(value) > Self.silent { looresLevel.add(value) }
+            }
+        }
+        if let said {
+            // After a gap in the drawing as much of it as above.
+            for at in stride(from: max(drawn.map { $0 + 1 } ?? now, now - 7), through: now, by: 1) {
+                loore[slot(at)] = said(Double(now - at) * Self.pointMs, at % 2 == 0)
+                looreAt[slot(at)] = at
             }
         }
         drawn = now
