@@ -1,6 +1,4 @@
-import {
-  BITS_A_SECOND, ENCODED_WITHIN_MS, opusOf, webmOf,
-} from './webm';
+import { BITS_A_SECOND, ENCODED_WITHIN_MS, webmOf } from './webm';
 
 const bytesOf = (blob) => new Promise((resolve) => {
   const reader = new FileReader();
@@ -59,7 +57,10 @@ describe('with the browser\'s encoder', () => {
   let fails;
   let description;
   let encoders;
+  let opusOf;
   beforeEach(() => {
+    // Each page starts anew.
+    jest.isolateModules(() => { ({ opusOf } = require('./webm')); });
     given = [];
     fails = false;
     description = HEAD.buffer;
@@ -136,20 +137,32 @@ describe('with the browser\'s encoder', () => {
       await settled();
       expect(file).toBe(null);
       expect(encoders[0].state).toBe('closed');
+      expect(await opusOf(new Int16Array(24000), 24000)).toBe(null); // at once
+      expect(encoders).toHaveLength(1);
     } finally {
       jest.useRealTimers();
       warn.mockRestore();
     }
   });
 
-  test('without it, or when it fails, there is none', async () => {
+  test('one that failed is not asked again on this page', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await opusOf(new Int16Array(10), 24000)).not.toBe(null);
+    expect(await opusOf(new Int16Array(0), 24000)).toBe(null); // no sound is no failure
+    expect(await opusOf(new Int16Array(10), 24000)).not.toBe(null);
     fails = true;
     expect(await opusOf(new Int16Array(10), 24000)).toBe(null);
-    window.AudioEncoder.isConfigSupported.mockResolvedValue({ supported: false });
+    fails = false;
     expect(await opusOf(new Int16Array(10), 24000)).toBe(null);
-    delete window.AudioEncoder;
-    expect(await opusOf(new Int16Array(10), 24000)).toBe(null);
+    expect(encoders).toHaveLength(3);
     warn.mockRestore();
+  });
+
+  test.each([
+    ['none', () => { delete window.AudioEncoder; }],
+    ['none for Opus', () => { window.AudioEncoder.isConfigSupported.mockResolvedValue({ supported: false }); }],
+  ])('a browser that has %s: there is no small file', async (_, prepare) => {
+    prepare();
+    expect(await opusOf(new Int16Array(10), 24000)).toBe(null);
   });
 });

@@ -107,7 +107,7 @@ const opusHead = (rate) => {
 
 async function encode(samples, rate, onEncoder) {
   const { AudioEncoder, AudioData } = window;
-  if (!AudioEncoder || !AudioData || !samples.length) return null;
+  if (!AudioEncoder || !AudioData) return null;
   const config = {
     codec: 'opus', sampleRate: rate, numberOfChannels: 1, bitrate: BITS_A_SECOND,
   };
@@ -152,9 +152,13 @@ async function encode(samples, rate, onEncoder) {
   }
 }
 
+// One that failed once, or did not answer, is not asked again on this page.
+let hasFailed = false;
+
 // The sound as such a file; null where the browser can't (it has no encoder, or
 // not for Opus), or is not done in time.
 export async function opusOf(samples, rate) {
+  if (hasFailed || !samples.length) return null;
   let timer = null;
   let encoder = null;
   const late = new Promise((resolve) => {
@@ -167,6 +171,7 @@ export async function opusOf(samples, rate) {
     encode(samples, rate, (one) => { encoder = one; }), late,
   ]);
   clearTimeout(timer);
+  hasFailed = !file;
   try { if (encoder && encoder.state !== 'closed') encoder.close(); } catch (e) { /* closed */ }
   return file;
 }
