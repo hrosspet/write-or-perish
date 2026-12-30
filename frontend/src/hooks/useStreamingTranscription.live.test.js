@@ -322,6 +322,47 @@ describe('after Stop', () => {
     expect(body.total_chunks).toBe(1);
   });
 
+  test.each([['with a conversation', true], ['without one', false]])(
+    'a recorder that never answers is given up after 10 s, and the chunks there are count (%s)', async (_, live) => {
+      jest.useFakeTimers();
+      try {
+        const settled = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); }); // eslint-disable-line no-await-in-loop
+        const pass = async (ms) => { act(() => { jest.advanceTimersByTime(ms); }); await settled(); };
+        const counted = () => mockPost.mock.calls.filter(([url]) => /finalize$/.test(url))
+          .map(([, body]) => body.total_chunks);
+        const onError = jest.fn();
+        const { result } = renderHook(() => useStreamingTranscription({ onError }));
+        await act(async () => { await result.current.startStreaming(5, live ? { audio: SOUND, live } : undefined); });
+        act(() => recorders[0].give());
+        await settled();
+        recorders[0].silent = true;
+        if (live) {
+          act(() => { result.current.along.stop(); });
+          await pass(2000);
+          result.current.along.goOn({ stopped: true });
+        }
+        act(() => { result.current.stopStreaming({ parent_id: 5 }); });
+        await pass(live ? 7500 : 9500);
+        expect(counted()).toEqual([]);
+        await pass(1000);
+        expect(counted()).toEqual([1]);
+        expect(tracks[0].readyState).toBe('ended');
+        // Its last sound comes after all: the server takes none that was not
+        // counted, and nothing is said.
+        mockPost.mockRejectedValue(Object.assign(new Error('no'), {
+          response: { status: 400, data: { code: 'chunk_not_announced' } },
+        }));
+        act(() => recorders[0].give());
+        await pass(60000);
+        expect(chunks()).toHaveLength(2);
+        expect(counted()).toEqual([1]);
+        expect(result.current.sessionState).toBe('finalizing');
+        expect(result.current.isInterrupted).toBe(false);
+        expect(onError).not.toHaveBeenCalled();
+        expect(mockAddToast).not.toHaveBeenCalled();
+      } finally { jest.useRealTimers(); }
+    });
+
   test('the page is left before anything is recorded: the microphone that is granted then is given back', async () => {
     let grant;
     const late = newTrack();

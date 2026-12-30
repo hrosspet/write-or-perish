@@ -19,6 +19,11 @@ const mimeFamily = (m) => (m || '').split(';', 1)[0].trim().toLowerCase();
 // INTRODUCED HEURISTIC: a recorder that is stopped gives its last sound within
 // some milliseconds. One that says nothing is waited for no longer than this.
 const CUT_WITHIN_MS = 2000;
+// INTRODUCED HEURISTIC: so many seconds Stop waits for the last sound. A busy
+// computer may need some; a recorder that never answers is given up then, and
+// the recording is finished with the chunks there are. Seconds in which the
+// page runs: a phone that is locked in between doesn't use them up.
+const STOP_WITHIN_S = 10;
 
 /**
  * useStreamingMediaRecorder hook for recording audio with real-time chunk emission.
@@ -68,9 +73,7 @@ export function useStreamingMediaRecorder({
   // Stop was pressed: whatever is still on its way (a microphone that was
   // asked for, a cut) records nothing any more.
   const stoppedRef = useRef(false);
-  // The stop under way, or done: whoever asks once more waits for the same
-  // last sound.
-  const stoppingRef = useRef(null);
+  const stoppingRef = useRef(null); // The last stop (stopRecording)
   // Counts the recordings: a microphone that is granted late belongs to the
   // one it was asked for.
   const runRef = useRef(0);
@@ -677,7 +680,23 @@ export function useStreamingMediaRecorder({
       // This lets stopStreaming await it instead of guessing with a timeout.
       return new Promise((resolve) => {
         dataAvailableFiredRef.current = false;
-        stopResolveRef.current = resolve;
+        const recorder = recorderRef.current;
+        let seconds = 0;
+        const waiting = setInterval(() => {
+          seconds += 1;
+          if (seconds < STOP_WITHIN_S) return;
+          clearInterval(waiting);
+          console.warn('[StreamingRecorder] The recorder did not answer the stop; going on without its last sound');
+          // As if it had said that it is over, which it may not say again.
+          const end = recorder.onstop;
+          recorder.onstop = null;
+          if (end) end();
+          resolve();
+        }, 1000);
+        stopResolveRef.current = () => {
+          clearInterval(waiting);
+          resolve();
+        };
         // Mark this as a USER stop so onstop finalizes normally even when
         // the mic track died mid-session (#88 interruption handling).
         userStopRef.current = true;
@@ -699,9 +718,14 @@ export function useStreamingMediaRecorder({
     return Promise.resolve();
   }, []);
 
+  // A live conversation stops the recorder, and then the recording that has to
+  // answer does: that one waits for the same last sound, or its count of the
+  // chunks would miss it, and the server would refuse it.
   const stopRecording = useCallback(() => {
-    if (!stoppingRef.current) stoppingRef.current = stopNow();
-    return stoppingRef.current;
+    const before = stoppingRef.current;
+    const stopping = before ? before.then(stopNow) : stopNow();
+    stoppingRef.current = stopping;
+    return stopping;
   }, [stopNow]);
 
   // What a live conversation needs of the recording that runs along with it
