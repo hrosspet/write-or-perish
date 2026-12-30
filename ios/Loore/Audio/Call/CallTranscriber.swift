@@ -76,9 +76,12 @@ final class CallTranscriber {
     private var segments: [Segment] = [] // those without their final words, in order
     private var sent = 0 // samples, for the bill
 
-    /// For the recording's log: how long the last words of a segment took, in ms.
-    var onDelay: ((Double) -> Void)?
-    /// Ms of sound that still wait to leave the phone (base64: four characters for three bytes).
+    /// For the recording's log: how long the last words of a segment took, in ms, and
+    /// whether any came.
+    var onDelay: ((_ ms: Double, _ came: Bool) -> Void)?
+    /// For the log: how long the service took to say that it has a segment's sound, in ms.
+    var onConfirmed: ((Double) -> Void)?
+    /// Ms of sound that still wait in the app (base64: four characters for three bytes).
     var unsent: Double { Double(socket?.unsent ?? 0) * 3 / 4 / 2 / Double(Self.rate) * 1000 }
 
     /// - Parameters:
@@ -128,7 +131,7 @@ final class CallTranscriber {
 
     private func finished(_ segment: Segment, _ text: String, lost: Bool = false) {
         segments.removeAll { $0 === segment }
-        if let completeAt = segment.completeAt { onDelay?(time.now - completeAt) }
+        if let completeAt = segment.completeAt { onDelay?(time.now - completeAt, !lost) }
         dispatch(.words(segment: segment.number, text: text, final: true, lost: lost))
     }
 
@@ -152,7 +155,7 @@ final class CallTranscriber {
         let type = json["type"]?.stringValue ?? ""
         let item = json["item_id"]?.stringValue
         if type == "input_audio_buffer.committed" {
-            _ = segment(of: item)
+            if let completeAt = segment(of: item)?.completeAt { onConfirmed?(time.now - completeAt) }
         } else if type.hasSuffix("input_audio_transcription.delta") {
             guard let segment = segment(of: item) else { return }
             goesOn(segment)

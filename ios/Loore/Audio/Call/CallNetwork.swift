@@ -77,7 +77,8 @@ protocol CallSocket: AnyObject {
     var onClose: (() -> Void)? { get set }
     func send(_ message: String)
     func close()
-    /// Characters that `send` was given and that have not left the phone yet, for the log.
+    /// Characters that `send` was given and that iOS has not taken yet, for the log. What it
+    /// has taken can still wait in its own buffer, several seconds of sound.
     var unsent: Int { get }
 }
 

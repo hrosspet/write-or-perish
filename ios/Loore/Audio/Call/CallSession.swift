@@ -205,7 +205,8 @@ final class CallSession {
             getSecret: { [weak self] in self?.getSecret($0) },
             openSocket: { server.network.socket(url: $0.url, secret: $0.value) },
             dispatch: { [weak self] in self?.transcribed($0) })
-        transcriber.onDelay = { [weak self] in self?.notes.wordsAfter($0) }
+        transcriber.onDelay = { [weak self] in self?.notes.words(after: $0, came: $1) }
+        transcriber.onConfirmed = { [weak self] in self?.notes.confirmed(after: $0) }
         ticking = time.every(Self.tickMs) { [weak self] in self?.tick() }
         show()
         starting.then { [weak self] started in
