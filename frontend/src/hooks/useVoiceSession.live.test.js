@@ -241,8 +241,9 @@ test('asked only to listen: the recording goes on; Stop is today\'s, under the l
   expect(mockStreaming.along.mute).toHaveBeenCalledWith(true);
   act(() => result.current.handleStop());
   expect(mockSession.stop).not.toHaveBeenCalled();
+  // The page has said that Loore answers after Stop.
   expect(mockStreaming.stopStreaming).toHaveBeenCalledWith(
-    { model: 'gpt-5', parent_id: 12 });
+    { model: 'gpt-5', parent_id: 12, gave_way: true });
 });
 
 test('Stop while the conversation can\'t send it: the recording has the words', async () => {
