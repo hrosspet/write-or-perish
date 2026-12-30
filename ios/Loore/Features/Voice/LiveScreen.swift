@@ -31,13 +31,19 @@ struct LiveScreen: View {
             let isLow = verticalSize == .compact || screen.size.height < 600 || textSize.isAccessibilitySize
             let soundHeight: CGFloat = isLow ? 124 : EcgView.box.height
             if verticalSize == .compact {
-                // The sound gives way, so that the buttons stand above the tab bar.
-                let left = max(44, min(soundHeight, screen.size.height - LiveButtons.height))
                 HStack(spacing: 40) {
                     LiveRoom(alignment: .center, showsEnd: hasWords || explains(state)) { said(state) }
                     VStack(spacing: 0) {
-                        sound(state, left)
+                        // The sound gives way, never the buttons: they stand above the tab bar.
+                        GeometryReader { left in
+                            sound(state, left.size.height).frame(width: left.size.width)
+                        }
+                        .frame(maxHeight: soundHeight)
                         LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
+                            // INTRODUCED HEURISTIC: larger, the word above Stop would push it
+                            // below the edge of a small phone.
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -57,9 +63,12 @@ struct LiveScreen: View {
 
     private var hasWords: Bool { call.picture?.words?.isEmpty == false }
     /// Why nothing goes on stands below Loore's last sentence: with large text the room is
-    /// too small for both.
+    /// too small for both. Not where Loore's voice is missing: that answer is read from its
+    /// beginning.
     private func explains(_ state: LiveState) -> Bool {
-        call.isOn && (call.picture?.blocked ?? call.picture?.note) != nil || state.explanation(call.alone) != nil
+        if state.explanation(call.alone) != nil { return true }
+        guard call.isOn, let picture = call.picture else { return false }
+        return picture.blocked != nil || picture.note.map { $0 != CallRules.silentReplyText } ?? false
     }
 
     private func said(_ state: LiveState) -> some View {
@@ -242,9 +251,6 @@ private struct LiveSaid: View {
 /// What happens, and Stop, where Record was. Beside it, quieter: the microphone, and
 /// where Loore is heard.
 private struct LiveButtons: View {
-    /// The state, the time below it, and Stop.
-    static let height: CGFloat = 132
-
     let voice: VoiceTurnController
     let call: CallController
     let state: LiveState
