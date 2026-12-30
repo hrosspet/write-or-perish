@@ -46,7 +46,11 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
     /// Segments closed so far; their chunks may still be on their way out.
     private var closed = 0
     private var finished = false
+    private var hasTold = false
+    /// Seconds of sound in the pieces that came out.
+    private var secondsOut = 0.0
     private let onChunk: @Sendable (RecordedChunk) -> Void
+    private let onFailure: @Sendable (_ error: String) -> Void
     private let log = Logger(subsystem: "org.loore.app", category: "recorder")
 
     /// - Parameters:
@@ -55,13 +59,17 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
     ///     starts with `ftyp`, which the server treats as a new subsession).
     ///   - realTime: true for live sources (drop a buffer if the writer is busy);
     ///     false for files in tests (wait for the writer).
+    ///   - onFailure: told once, with the writer's error, when it has stopped working:
+    ///     no piece comes any more (#1089). On the writer's queue, or after `finish`.
     init(firstChunkIndex: Int = 0, segmentSeconds: Double = 15, realTime: Bool = true,
+         onFailure: @escaping @Sendable (_ error: String) -> Void = { _ in },
          onChunk: @escaping @Sendable (RecordedChunk) -> Void) throws {
         packager = SegmentPackager(firstIndex: firstChunkIndex)
         firstIndex = firstChunkIndex
         segmentFrames = Int64(segmentSeconds * Self.sampleRate)
         self.realTime = realTime
         self.onChunk = onChunk
+        self.onFailure = onFailure
         guard let encoder = AACEncoder(bitRate: Self.bitRate) else { throw WriterError.encoderUnavailable }
         self.encoder = encoder
 
@@ -88,17 +96,46 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
         queue.sync { Double(pcmFramesIn) / Self.sampleRate }
     }
 
+    /// Seconds that were appended and are in no piece. Of a writer that works, those of the
+    /// piece that is still open.
+    var secondsNotOut: Double {
+        let written = secondsWritten
+        lock.lock()
+        defer { lock.unlock() }
+        return max(0, written - secondsOut)
+    }
+
+    /// On the queue: the writer's state is looked at after everything it is asked.
+    private func lookForFailure() {
+        guard isBroken, !hasTold else { return }
+        hasTold = true
+        let error = writer.error.map { $0 as NSError }
+        let what = error.map { "\($0.domain) \($0.code)" + (($0.userInfo[NSUnderlyingErrorKey] as? NSError).map { ", \($0.domain) \($0.code)" } ?? "") }
+        log.error("the writer has stopped working: \(what ?? "no error", privacy: .public)")
+        onFailure(what ?? "no error")
+    }
+
+    private var isBroken: Bool { writer.status == .failed || writer.status == .cancelled }
+
+    #if DEBUG
+    /// As when it fails by itself.
+    func breakDown() { queue.sync { writer.cancelWriting() } }
+    #endif
+
     /// Appends converted PCM (`pcmFormat`). Cuts a segment every `segmentSeconds`.
     func append(_ buffer: AVAudioPCMBuffer) {
         queue.sync {
             guard !finished, buffer.frameLength > 0 else { return }
             pcmFramesIn += Int64(buffer.frameLength)
+            // One that has failed only counts what is missing.
+            guard !hasTold else { return }
             for sample in encoder.encode(buffer) {
                 appendLocked(sample)
             }
             if framesSinceFlush >= segmentFrames {
                 flushLocked()
             }
+            lookForFailure()
         }
     }
 
@@ -158,17 +195,16 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
             finished = true
             return writer.status == .writing
         }
-        guard shouldFinish else { return }
-        input.markAsFinished()
-        await writer.finishWriting()
-        if writer.status == .failed {
-            log.error("writer failed at finish: \(self.writer.error.map { "\($0)" } ?? "?", privacy: .public)")
+        if shouldFinish {
+            input.markAsFinished()
+            await writer.finishWriting()
         }
+        queue.sync { lookForFailure() }
     }
 
     /// The writer stopped working (e.g. after a media-services reset).
     var hasFailed: Bool {
-        queue.sync { writer.status == .failed }
+        queue.sync { isBroken }
     }
 
     /// The index the next chunk will get.
@@ -186,6 +222,7 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
         let duration = segmentReport?.trackReports.first.map { CMTimeGetSeconds($0.duration) } ?? 0
         lock.lock()
         let chunk = packager.add(segmentData, kind: kind, duration: duration.isFinite ? duration : 0)
+        secondsOut += chunk?.duration ?? 0
         lock.unlock()
         if let chunk {
             log.debug("chunk \(chunk.index) ready: \(chunk.data.count) bytes, \(chunk.duration, format: .fixed(precision: 2)) s")

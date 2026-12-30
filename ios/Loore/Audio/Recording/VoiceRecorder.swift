@@ -12,8 +12,9 @@ import os
 /// session stays alive, so a lock-screen resume works); a system interruption
 /// stops capture, and `resume()` restarts it. Timestamps stay continuous, so a
 /// pause needs no new initialization segment. If the writer died (media
-/// services reset), `resume()` starts a new one: its first chunk carries `ftyp`
-/// and the server opens a subsession (#124).
+/// services reset), a new one goes on at once, or at `resume()`: its first chunk
+/// carries `ftyp` and the server opens a subsession (#124). What was in no piece
+/// is lost, and said (`onGap`, #1089).
 ///
 /// A live conversation runs along with the recording (`startAlong`,
 /// docs/LIVE-CALL.md): both take the same microphone's sound. While it goes on
@@ -25,6 +26,8 @@ final class VoiceRecorder: VoiceRecording {
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
     var onSourceFailed: (() -> Void)?
+    var onGap: ((_ seconds: Double, _ place: RecordingGap) -> Void)?
+    var onEncoderStopped: (() -> Void)?
     /// Sees every chunk in order (dictation keeps a local copy for "Save audio").
     var chunkObserver: ((RecordedChunk) -> Void)?
 
@@ -75,6 +78,21 @@ final class VoiceRecorder: VoiceRecording {
     /// One past the highest chunk that was queued.
     private var queued = 0
     var onDiscard: ((String) -> Void)?
+    /// When encoders of this recording failed.
+    private var failures: [Date] = []
+    /// Seconds that are in no piece, and nobody was told.
+    private var unsaid = 0.0
+    /// Those before a live conversation's last turn: they are in the thread once it is
+    /// answered. If it is refused, the recording has to say it all.
+    private var unsaidBefore = 0.0
+    /// And of the failed writer's.
+    private var missingBefore = 0.0
+    private var isHeldForEncoder = false
+    /// INTRODUCED HEURISTICS (#1089). A shorter gap isn't said: about as much stays in the
+    /// encoder anyway. And after so many failures within so many seconds no new one is
+    /// tried: the recording is held.
+    static let shortestGap = 0.5
+    static let failuresAllowed = (count: 3, within: 30.0)
 
     /// INTRODUCED HEURISTIC (#753 review): the least audio a recording left
     /// mid-way keeps when it has no earlier piece (none cut yet, not a
@@ -122,6 +140,12 @@ final class VoiceRecorder: VoiceRecording {
         recordingLog.note("claim answered: chunks from \(firstChunkIndex)"
                           + (first == firstChunkIndex ? "" : "; this phone still holds earlier ones, so from \(first)"))
         drainInbox()
+        // It was held before the screen could say so: until the claim is answered, it only starts.
+        if isHeldForEncoder {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { if self?.isHeldForEncoder == true { self?.onEncoderStopped?() } }
+            }
+        }
     }
 
     private func begin(sessionId: String, uploadURL: URL, firstChunkIndex: Int, elapsedOffset: Double,
@@ -129,6 +153,7 @@ final class VoiceRecorder: VoiceRecording {
         cancel()
         inbox = ChunkInbox()
         queued = 0
+        (failures, unsaid, unsaidBefore, missingBefore, isHeldForEncoder) = ([], 0, 0, 0, false)
         self.sessionId = sessionId
         let token = UUID()
         ownerToken = token
@@ -159,7 +184,7 @@ final class VoiceRecorder: VoiceRecording {
         let gate = gate
         source.onBuffer = { [weak self] buffer in
             guard gate.isOpen, let out = converter.convert(buffer) else { return }
-            self?.currentWriterUnsafe?.append(out)
+            self?.currentWriter.withLock { $0 }?.append(out)
         }
         source.onEnd = { [weak self] in self?.onSourceEnded?() }
         gate.set(open: true)
@@ -182,20 +207,107 @@ final class VoiceRecorder: VoiceRecording {
         ownerToken = nil
     }
 
-    /// Read from the capture thread; replaced only on the main actor while the gate is shut.
-    nonisolated(unsafe) private var currentWriterUnsafe: FMP4SegmentWriter?
+    /// Read from the capture thread, replaced on the main actor.
+    nonisolated private let currentWriter = OSAllocatedUnfairLock<FMP4SegmentWriter?>(initialState: nil)
 
     private func makeWriter(firstIndex: Int) throws -> FMP4SegmentWriter {
+        #if DEBUG
+        if refusesEncoders { throw FMP4SegmentWriter.WriterError.encoderUnavailable }
+        #endif
         let inbox = inbox
-        let writer = try FMP4SegmentWriter(firstChunkIndex: firstIndex, realTime: true) { chunk in
+        let writer = try FMP4SegmentWriter(firstChunkIndex: firstIndex, realTime: true, onFailure: { error in
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.encoderFailed(error) }
+            }
+        }, onChunk: { chunk in
             inbox.push(chunk)
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.drainInbox() }
             }
-        }
-        currentWriterUnsafe = writer
+        })
+        currentWriter.withLock { $0 = writer }
         return writer
     }
+
+    // MARK: The encoder fails (#1089)
+
+    /// It has stopped working: a new one goes on. While nothing is recorded (paused, muted)
+    /// the next `resume` or `mute(false)` makes it.
+    private func encoderFailed(_ error: String) {
+        recordingLog.note("the encoder has failed (\(error))")
+        guard source != nil, gate.isOpen, writerFailed, !renewWriter() else { return }
+        if !isOnlyStored { hold() }
+    }
+
+    /// Nothing can be recorded for now. Not beside a live conversation: it goes on with the
+    /// microphone they share, and its words don't come from here.
+    private func hold() {
+        isHeldForEncoder = true
+        interrupt()
+        onEncoderStopped?()
+    }
+
+    /// A new stream after the one that has failed. `isAsked`: the recording needs it now
+    /// (Resume, or it goes on alone), however often others have failed.
+    private func renewWriter(isAsked: Bool = false) -> Bool {
+        failures.removeAll { $0.timeIntervalSinceNow < -Self.failuresAllowed.within }
+        failures.append(Date())
+        let missing = secondsMissing
+        guard isAsked || failures.count < Self.failuresAllowed.count,
+              let new = try? makeWriter(firstIndex: nextIndex) else {
+            recordingLog.note("no new encoder")
+            return false
+        }
+        secondsBeforeWriter += writer?.secondsWritten ?? 0
+        writer = new
+        (unsaid, missingBefore) = (unsaid + missing, 0)
+        recordingLog.note("a new encoder; \(String(format: "%.1f", missing)) s are missing")
+        sayGap(.goesOn)
+        return true
+    }
+
+    /// Of a writer that has failed: the seconds that are in no piece, since the last turn.
+    private var secondsMissing: Double {
+        guard let writer, writer.hasFailed else { return 0 }
+        return max(0, writer.secondsNotOut - missingBefore)
+    }
+
+    /// Beside a live conversation nothing is said: its words don't come from here. If the
+    /// recording has to go on alone, it is said then (`goOn`).
+    private func sayGap(_ place: RecordingGap) {
+        guard !isOnlyStored, unsaid >= Self.shortestGap else { return }
+        onGap?(unsaid, place)
+        unsaid = 0
+    }
+
+    /// After Stop: whether the last sound came out.
+    private func sayEnd() {
+        let missing = secondsMissing
+        if missing > 0 { recordingLog.note("the last \(String(format: "%.1f", missing)) s are missing") }
+        let isWithin = unsaid >= Self.shortestGap
+        unsaid += missing
+        sayGap(isWithin ? .within : .end)
+    }
+
+    /// The web's sentence (`useStreamingTranscription`), and the same for the end.
+    static func gapMessage(_ seconds: Double, _ place: RecordingGap) -> String {
+        let whole = max(1, Int(seconds.rounded()))
+        let long = whole == 1 ? "1 second" : whole < 90 ? "\(whole) seconds" : "\(Int((seconds / 60).rounded())) minutes"
+        switch place {
+        case .goesOn: return "The recording stopped for about \(long) and goes on now. What you said in that time was not recorded."
+        case .end: return "The recording stopped about \(long) before the end. What you said in that time was not recorded."
+        case .within: return "About \(long) of what you said \(whole == 1 ? "was" : "were") not recorded."
+        }
+    }
+
+    static let encoderStoppedMessage = "Recording paused — the phone stopped recording. Press Resume to continue."
+
+    #if DEBUG
+    /// The next ones can't be made.
+    var refusesEncoders = false
+    /// As when the encoder fails by itself.
+    func breakEncoder() { writer?.breakDown() }
+    #endif
 
     private func makeSource() -> PCMSource {
         #if DEBUG
@@ -242,12 +354,13 @@ final class VoiceRecorder: VoiceRecording {
         guard let source else { return }
         if writer == nil || writerFailed {
             // The old writer is gone (media services reset): a new stream.
-            secondsBeforeWriter += writer?.secondsWritten ?? 0
-            writer = try makeWriter(firstIndex: nextIndex)
+            guard renewWriter(isAsked: true) else { throw FMP4SegmentWriter.WriterError.encoderUnavailable }
         }
+        isHeldForEncoder = false
         try source.resume()
         gate.set(open: true)
         recordingLog.note("recorder resume")
+        sayGap(.goesOn)
     }
 
     func interrupt() {
@@ -271,6 +384,16 @@ final class VoiceRecorder: VoiceRecording {
 
     /// The recording is cut here: the number of the chunk that begins now.
     fileprivate func cut() -> Int { (writer?.cut() ?? 0) + indexShift }
+
+    /// The same for a turn: it has what was said until now, also what is in no piece.
+    fileprivate func cutForTurn() -> Int {
+        if gate.isOpen, writerFailed { _ = renewWriter() }
+        (unsaid, unsaidBefore) = (0, unsaidBefore + unsaid + secondsMissing)
+        if let writer, writer.hasFailed { missingBefore = writer.secondsNotOut }
+        return cut()
+    }
+
+    fileprivate func turnAnswered() { unsaidBefore = 0 }
 
     /// Stop: nothing more is recorded. True when the last piece is queued.
     fileprivate func endSound() -> CallLater<Bool> {
@@ -305,15 +428,26 @@ final class VoiceRecorder: VoiceRecording {
     func mute(_ on: Bool) {
         guard source != nil else { return }
         gate.set(open: !on)
-        if on { writer?.flush() }
+        if on { writer?.flush() } else { needEncoder() }
     }
 
     /// The sound is gone for a moment (a phone call): what there is goes out.
     func flush() { writer?.flush() }
 
     /// The live conversation ended, the recording goes on as any other does.
-    func goOn() {
-        if live != nil { live = .alone }
+    func goOn(isEnding: Bool = false) {
+        guard live != nil else { return }
+        live = .alone
+        (unsaid, unsaidBefore) = (unsaid + unsaidBefore, 0)
+        // Paused: said at Resume. At Stop: with what else is missing (`sayEnd`).
+        guard !isEnding, source != nil, gate.isOpen else { return }
+        needEncoder()
+        sayGap(.goesOn)
+    }
+
+    private func needEncoder() {
+        guard writerFailed, !renewWriter(isAsked: true), !isOnlyStored else { return }
+        hold()
     }
 
     /// The live conversation ended in the thread. Nothing is finalized; what is
@@ -357,6 +491,7 @@ final class VoiceRecorder: VoiceRecording {
         }
         if ownerToken == token {
             drainInbox()
+            sayEnd()
         } else {
             drain(inbox, sessionId: sessionId, indexShift: indexShift, storeOnly: storeOnly)
         }
@@ -364,7 +499,7 @@ final class VoiceRecorder: VoiceRecording {
         recordingLog.note("recorder stop: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
         guard ownerToken == token else { return outcome }
         self.writer = nil
-        currentWriterUnsafe = nil
+        currentWriter.withLock { $0 = nil }
         live = nil
         releaseOwnership()
         return outcome
@@ -376,7 +511,7 @@ final class VoiceRecorder: VoiceRecording {
         source?.stop()
         source = nil
         writer = nil
-        currentWriterUnsafe = nil
+        currentWriter.withLock { $0 = nil }
         live = nil
         finishing = nil
         waiting = []
@@ -480,7 +615,7 @@ final class VoiceRecorder: VoiceRecording {
                         shift: indexShift, recorded: secondsBeforeWriter + (writer?.secondsWritten ?? 0),
                         storeOnly: isOnlyStored)
         writer = nil
-        currentWriterUnsafe = nil
+        currentWriter.withLock { $0 = nil }
         inbox = ChunkInbox()
         live = nil
         finishing = nil
@@ -527,10 +662,11 @@ private final class RecorderAlong: CallAlong {
     }
 
     func next() -> CallLater<Int> {
-        if let mine { last = mine.cut() }
+        if let mine { last = mine.cutForTurn() }
         return CallLater(last)
     }
 
+    func answered() { mine?.turnAnswered() }
     func stop() -> CallLater<Bool> { mine?.endSound() ?? CallLater(true) }
     func saved() -> CallLater<Bool> { mine?.saved() ?? CallLater(false) }
     func discard() { recorder?.onDiscard?(sessionId) }

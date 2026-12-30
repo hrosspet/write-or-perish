@@ -172,6 +172,11 @@ final class DictationController {
         recorder.onFatal = { [weak self] message in self?.fatalUpload(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onSourceEnded = { [weak self] in self?.stop() }
+        recorder.onEncoderStopped = { [weak self] in self?.holdForInterruption(VoiceRecorder.encoderStoppedMessage) }
+        recorder.onGap = { [weak self] seconds, place in
+            self?.app?.audio.sounds.playError()
+            self?.app?.toasts.show(VoiceRecorder.gapMessage(seconds, place), duration: 10)
+        }
         recorder.onSourceFailed = { [weak self] in
             self?.holdForInterruption("Recording paused — the microphone stopped after an audio device change. Everything up to here is saved. Press Resume to continue.")
         }

@@ -31,6 +31,8 @@ protocol CallAlong: AnyObject {
     var sessionId: String { get }
     /// It is cut here: the number of the chunk that begins now.
     func next() -> CallLater<Int>
+    /// All before the last cut is in the thread, and answered.
+    func answered()
     /// Stop: nothing more is recorded. Known when its last sound is on its way.
     func stop() -> CallLater<Bool>
     /// All that was recorded so far is on the server, or was given up.
@@ -444,6 +446,7 @@ final class CallSession {
     private func passed(_ entryId: Int?, _ parentId: Int?, _ clean: Bool) {
         guard let callId else { return }
         let cut = clean ? along.next() : sinceTurn
+        along.answered()
         let part = LetGo { [server, recording] in
             let isGone = CallLater<Bool>()
             cut.then { before in

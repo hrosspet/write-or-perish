@@ -356,6 +356,11 @@ final class VoiceTurnController {
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
+        recorder.onGap = { [weak self] seconds, place in self?.missesSound(seconds, place) }
+        recorder.onEncoderStopped = { [weak self] in
+            guard let self, self.state == .recording else { return }
+            self.holdForInterruption(VoiceRecorder.encoderStoppedMessage)
+        }
         recorder.onDiscard = { [weak self] sid in
             self?.recorder.forget(sessionId: sid)
             Task { [weak self] in await self?.backend.discard(sessionId: sid) }
@@ -940,7 +945,7 @@ final class VoiceTurnController {
             // What was said since the last answer is in the recording, which belongs
             // under that answer.
             threadParentId = outcome.parentId
-            recorder.goOn()
+            recorder.goOn(isEnding: why == .finalize)
             guard why != .finalize else {
                 // Also when nobody pressed Stop: three minutes without a word.
                 if state == .recording { beginStopping() }
@@ -1047,6 +1052,13 @@ final class VoiceTurnController {
         audio.playErrorSound()
         notices.notify(.recordingStopped, body: message)
         if state == .recording { stop() }
+    }
+
+    /// The encoder failed, and a part of what was said was not recorded (#1089). The message
+    /// stays until dismissed: Voice is used hands-free.
+    private func missesSound(_ seconds: Double, _ place: RecordingGap) {
+        notices.lastingToast(VoiceRecorder.gapMessage(seconds, place))
+        audio.playErrorSound()
     }
 
     private func uploadFailedFatally(_ message: String) {

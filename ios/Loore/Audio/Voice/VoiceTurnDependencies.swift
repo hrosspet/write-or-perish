@@ -52,6 +52,16 @@ enum TTSTriggerOutcome: Equatable {
     case started
 }
 
+/// Where a recording lacks what was said (#1089).
+enum RecordingGap {
+    /// Before now, and a new encoder records.
+    case goesOn
+    /// Its end.
+    case end
+    /// Somewhere in a recording that is over.
+    case within
+}
+
 /// The recorder as the turn sees it (live: `VoiceRecorder`).
 @MainActor
 protocol VoiceRecording: AnyObject {
@@ -68,6 +78,11 @@ protocol VoiceRecording: AnyObject {
     /// The microphone stopped and could not be restarted (after a route change):
     /// capture is held, as after an interruption.
     var onSourceFailed: (() -> Void)? { get set }
+    /// The encoder has failed, and so much of what was said is in no piece (#1089).
+    var onGap: ((_ seconds: Double, _ place: RecordingGap) -> Void)? { get set }
+    /// No new encoder goes on: capture is held, as after an interruption. What is missing
+    /// is said at Resume or Stop.
+    var onEncoderStopped: (() -> Void)? { get set }
     func start(sessionId: String, uploadURL: URL, firstChunkIndex: Int, elapsedOffset: Double) throws
     /// As `start`, but the chunks stay on the phone until `releaseHeldChunks` (#388:
     /// a continued recording sends nothing before its claim answered).
@@ -109,7 +124,8 @@ protocol VoiceRecording: AnyObject {
     /// Stop was pressed, and the conversation hasn't said yet how it goes on.
     var isStoppedAlong: Bool { get }
     /// The live conversation ended, and the recording goes on as any other.
-    func goOn()
+    /// `isEnding`: only to its Stop, which follows at once.
+    func goOn(isEnding: Bool)
     /// It ended in the thread: nothing is finalized.
     func over()
     func mute(_ on: Bool)
@@ -127,7 +143,7 @@ extension VoiceRecording {
     var along: CallAlong? { nil }
     var ranAlong: Bool { false }
     var isStoppedAlong: Bool { false }
-    func goOn() {}
+    func goOn(isEnding: Bool) {}
     func over() { cancel() }
     func mute(_ on: Bool) {}
     func flush() {}

@@ -61,6 +61,7 @@ final class CallControllerTests: XCTestCase {
         var isStopped = false
         init(_ sessionId: String, _ microphone: PCMSource) { (self.sessionId, self.microphone) = (sessionId, microphone) }
         func next() -> CallLater<Int> { cuts += 1; return CallLater(cuts) }
+        func answered() {}
         func stop() -> CallLater<Bool> { isStopped = true; microphone.stop(); return CallLater(true) }
         func saved() -> CallLater<Bool> { CallLater(true) }
         func discard() {}
