@@ -127,6 +127,8 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
         queue.sync {
             guard !finished, buffer.frameLength > 0 else { return }
             pcmFramesIn += Int64(buffer.frameLength)
+            // One that has failed only counts what is missing.
+            guard !hasTold else { return }
             for sample in encoder.encode(buffer) {
                 appendLocked(sample)
             }

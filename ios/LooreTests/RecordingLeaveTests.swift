@@ -45,6 +45,7 @@ private final class Gate: @unchecked Sendable {
 
 @MainActor
 private final class Gaps {
+    var held = 0
     var all: [(seconds: Double, goesOn: Bool)] = []
 }
 
@@ -577,6 +578,102 @@ final class RecordingAlongTests: XCTestCase {
         try (first.prefix(upTo: moof) + sound(stored[1]) + sound(stored[2])).write(to: file)
         let rest = try AVAudioFile(forReading: file)
         XCTAssertEqual(Double(rest.length) / rest.processingFormat.sampleRate, 2.2, accuracy: 0.5)
+    }
+
+    // MARK: The encoder fails beside the conversation (#1089)
+
+    private func watch(_ recorder: VoiceRecorder) -> Gaps {
+        let gaps = Gaps()
+        recorder.onGap = { gaps.all.append(($0, $1)) }
+        recorder.onEncoderStopped = { gaps.held += 1 }
+        return gaps
+    }
+
+    /// The conversation has the words, so nothing is said; when the recording has to go on
+    /// alone, what it lacks is: only what was said since the last turn.
+    func testWhatTheRecordingLacksIsSaidWhenItGoesOnAlone() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("1 s") { recorder.elapsed >= 1 }
+        recorder.breakEncoder()
+        await wait("a new encoder's sound") { recorder.elapsed >= 2 }
+        _ = await known(along.next()) // a turn has all that
+        await wait("2 s more") { recorder.elapsed >= 4 }
+        recorder.breakEncoder()
+        await wait("and more") { recorder.elapsed >= 5 }
+        XCTAssertTrue(said.all.isEmpty)
+
+        recorder.goOn()
+        XCTAssertEqual(said.all.map(\.goesOn), [true])
+        XCTAssertEqual(said.all.first?.seconds ?? 0, 2, accuracy: 0.6)
+        let outcome = await recorder.stop()
+        XCTAssertEqual(outcome.failed, [])
+        XCTAssertEqual(said.all.count, 1)
+        XCTAssertEqual(said.held, 0)
+    }
+
+    /// No new encoder can be made: the microphone they share stays on for the conversation.
+    /// Each turn tries again, and at the latest the recording that goes on alone.
+    func testWithoutAnEncoderTheConversationKeepsItsMicrophone() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("1 s") { recorder.elapsed >= 1 }
+        recorder.refusesEncoders = true
+        recorder.breakEncoder()
+        await wait("the microphone goes on") { recorder.elapsed >= 2 }
+        XCTAssertEqual(said.held, 0)
+        _ = await known(along.next())
+        await wait("1.5 s after the turn") { recorder.elapsed >= 3.5 }
+
+        recorder.refusesEncoders = false
+        recorder.goOn()
+        XCTAssertEqual(said.all.map(\.goesOn), [true])
+        XCTAssertEqual(said.all.first?.seconds ?? 0, 1.5, accuracy: 0.6, "since the turn")
+        XCTAssertEqual(said.held, 0)
+        let then = recorder.elapsed
+        await wait("1 s recorded alone") { recorder.elapsed >= then + 1 }
+        let outcome = await recorder.stop()
+        XCTAssertGreaterThanOrEqual(outcome.stored, 1)
+        XCTAssertEqual(said.all.count, 1)
+    }
+
+    func testStillWithoutAnEncoderTheRecordingThatGoesOnAloneIsHeld() async throws {
+        let recorder = recorder()
+        _ = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("1 s") { recorder.elapsed >= 1 }
+        recorder.refusesEncoders = true
+        recorder.breakEncoder()
+        await wait("more") { recorder.elapsed >= 2 }
+        recorder.goOn()
+        XCTAssertEqual(said.held, 1)
+        XCTAssertThrowsError(try recorder.resume())
+
+        recorder.refusesEncoders = false
+        try recorder.resume()
+        XCTAssertEqual(said.all.map(\.goesOn), [true])
+        recorder.cancel()
+    }
+
+    /// Mute is pressed before anybody hears of the failure.
+    func testMutedInTheMomentTheEncoderFails() async throws {
+        let recorder = recorder()
+        _ = try start(recorder, "s1")
+        let said = watch(recorder)
+        await wait("1 s") { recorder.elapsed >= 1 }
+        recorder.breakEncoder()
+        recorder.mute(true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        recorder.mute(false)
+        let then = recorder.elapsed
+        await wait("1.5 s after Unmute") { recorder.elapsed >= then + 1.5 }
+        recorder.goOn()
+        let outcome = await recorder.stop()
+        XCTAssertEqual(outcome.stored, 1, "what was said after Unmute")
+        XCTAssertEqual(said.all.count, 1)
+        XCTAssertEqual(said.all.first?.seconds ?? 0, 1, accuracy: 0.6)
     }
 
     // Stop, Voice left and opened again, Record, while the recording before is still being
