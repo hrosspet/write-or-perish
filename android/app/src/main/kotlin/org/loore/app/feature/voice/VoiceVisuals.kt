@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -111,7 +112,7 @@ fun EcgView(active: Boolean, showScanline: Boolean = true, dim: Boolean = false,
             .padding(bottom = below)
             .size(ECG_BOX)
             .alpha(opacity)
-            .clearAndSetSemantics { },
+            .clearAndSetSemantics { testTag = "voice.pulse" },
     ) {
         val fraction = if (active) drawn.value else 1f
         val line = trimmed(polyline(ECG_LINE), fraction)

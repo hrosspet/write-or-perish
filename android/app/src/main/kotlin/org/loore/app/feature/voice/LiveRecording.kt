@@ -123,12 +123,12 @@ fun LiveRecording(
             .keepScreenOn()
             .testTag("voice.live"),
     ) {
-        val isOnItsSide = maxHeight < 480.dp && maxWidth > maxHeight
-        val isLow = isOnItsSide || maxHeight < 520.dp || LocalDensity.current.fontScale >= 1.5f
-        val height = if (isLow) 124.dp else ECG_BOX.height
+        val place = SoundPlace(maxWidth, maxHeight, LocalDensity.current.fontScale)
+        val isOnItsSide = place.isOnItsSide
+        val height = place.boxHeight
         LiveFrame(
             isOnItsSide, height,
-            modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+            modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = BELOW_THE_BUTTONS),
             above = {
                 val said = live.picture.takeIf { live.isOn }
                 val showsEnd = !said?.words.isNullOrEmpty()
@@ -139,7 +139,7 @@ fun LiveRecording(
                 }
             },
             sound = {
-                Box(Modifier.widthIn(max = 440.dp).fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.widthIn(max = 440.dp).fillMaxSize().testTag("voice.live.sound"), contentAlignment = Alignment.Center) {
                     if (live.isOn && wave != null) {
                         CallLine(wave, live.picture?.state ?: CallPicture.State.LISTENING, height)
                     } else {
@@ -156,6 +156,18 @@ fun LiveRecording(
 
 /** From the middle of the Voice screen to the lower edge of its pulse: its question, the pulse and Record stand in the middle. */
 private val BELOW_THE_MIDDLE = 64.dp
+private val BELOW_THE_BUTTONS = 8.dp
+
+/** Where the sound stands on a screen of this size. After Stop, what Loore says is drawn in the same place. */
+internal class SoundPlace(width: Dp, height: Dp, fontScale: Float) {
+    val isOnItsSide = height < 480.dp && width > height
+
+    /** Less of it where there is little room. */
+    val boxHeight = if (isOnItsSide || height < 520.dp || fontScale >= 1.5f) 124.dp else ECG_BOX.height
+
+    /** From the upper edge of the screen to where the line rests ([LiveFrame]; not on its side). */
+    val rest = (height - BELOW_THE_BUTTONS) / 2 + BELOW_THE_MIDDLE - boxHeight * (1 - LINE_REST)
+}
 
 /**
  * Three parts, one below the other: [below] begins under the pulse of the Voice
@@ -215,7 +227,7 @@ private fun WordsRoom(centred: Boolean, showsEnd: Boolean, sentence: String?, co
 }
 
 /** Words end in a haze where more of them follow, not in a cut line. */
-private fun Modifier.hazyEnds(scroll: ScrollState): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+internal fun Modifier.hazyEnds(scroll: ScrollState): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
         fun haze(from: Float, to: Float, ends: List<Color>) =

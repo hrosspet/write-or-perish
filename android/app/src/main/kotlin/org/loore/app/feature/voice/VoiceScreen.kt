@@ -188,7 +188,7 @@ fun VoiceScreenContent(
     val large = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
         val viewport = maxHeight
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        VoiceColumn(state, model.player, maxWidth, viewport) {
             // Large text: the button scrolls with the page instead of covering its heading.
             if (large) {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp, end = 20.dp), contentAlignment = Alignment.CenterEnd) {
@@ -200,9 +200,9 @@ fun VoiceScreenContent(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = viewport)
-                    .padding(horizontal = LooreSpacing.lg, vertical = 40.dp),
+                    .padding(horizontal = LooreSpacing.lg, vertical = PAGE_ROOM),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = LocalVoicePage.current.arrangement,
             ) {
                 PhaseContent(state, model, level, proposal, onLink)
             }
@@ -224,7 +224,7 @@ private fun ColumnScope.PhaseContent(
         draft != null && phase != Phase.RECORDING -> RecoveryBanner(draft, model)
         phase == Phase.READY || state.turn.closes -> {
             val block = state.aiBlock
-            ClosingTurn(state.turn, onLink)
+            OverTheLine(isPulse = true) { ClosingTurn(state.turn, onLink, it) }
             if (block != null) AIBlockView(block, state, model) else RecordingPhase(state, model, level)
             ClosingProposal(state.turn, proposal)
         }
@@ -237,20 +237,25 @@ private fun ColumnScope.PhaseContent(
 
 /**
  * Over Record, and over the player, after a live conversation: the few words Loore closes
- * with, and that it notes things down. Nothing here waits for the person.
+ * with, and that it notes things down. Nothing here waits for the person. [inRoom]: words
+ * that are longer than the room above the line scroll in it.
  */
 @Composable
-private fun ClosingTurn(turn: VoiceTurnController.Snapshot, onLink: (String) -> Unit) {
+private fun ColumnScope.ClosingTurn(turn: VoiceTurnController.Snapshot, onLink: (String) -> Unit, inRoom: Boolean) {
     if (turn.closing == Closing.NONE && !turn.closes) return
     val c = Loore.colors
     // Below the "Text Mode" button when the page is long.
-    Spacer(Modifier.height(32.dp))
+    if (!inRoom) Spacer(Modifier.height(32.dp))
+    val scroll = rememberScrollState()
     val content = turn.replyContent.takeIf { turn.closing != Closing.NONE }.orEmpty()
     val said = ProposalParser.stripProposalSections(content).trim()
     if (said.isNotEmpty()) {
         MarkdownView(
             said, MarkdownStyle.focal, onLink,
-            Modifier.widthIn(max = 560.dp).padding(bottom = 40.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.text"),
+            Modifier.widthIn(max = 560.dp)
+                .then(if (inRoom) Modifier.weight(1f, fill = false).hazyEnds(scroll).verticalScroll(scroll) else Modifier)
+                .padding(bottom = if (inRoom) 16.dp else 40.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.text"),
         )
     }
     if (turn.closing == Closing.NOTING || turn.closes) {
@@ -259,7 +264,8 @@ private fun ClosingTurn(turn: VoiceTurnController.Snapshot, onLink: (String) -> 
             style = LooreType.sans(14.4f, FontWeight.Light),
             color = c.textMuted,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(bottom = 40.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.noting"),
+            modifier = Modifier.padding(bottom = if (inRoom) 24.dp else 40.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }.testTag("voice.closing.noting"),
         )
     }
 }
@@ -396,6 +402,7 @@ private fun RecordControl(state: VoiceScreenState, model: VoiceScreenModel) {
 @Composable
 private fun ProcessingPhase(model: VoiceScreenModel) {
     val c = Loore.colors
+    OverTheLine(isPulse = true)
     EcgView(active = true, showScanline = false)
     PulsingDot()
     Text(
@@ -422,7 +429,7 @@ private fun ProcessingPhase(model: VoiceScreenModel) {
 private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot, onLink: (String) -> Unit) {
     val c = Loore.colors
     val turn = state.turn
-    ClosingTurn(turn, onLink)
+    OverTheLine { ClosingTurn(turn, onLink, it) }
     PlaybackPicture(state.player, model.player, state.atEnd)
     PlayerControls(state, model.player)
     ChapterList(state, model.player)

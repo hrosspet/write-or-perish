@@ -41,6 +41,9 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 
+/** Where the line and the drawn pulse rest, as a share of their box's height. */
+internal val LINE_REST = ECG_LINE.first().second / ECG_BOX.height.value
+
 /** The person has turned the phone's animations off. */
 @Composable
 internal fun isStill(): Boolean {
@@ -96,8 +99,8 @@ private class CallLinePen {
 
     fun DrawScope.draw(wave: LineSound, state: CallPicture.State, c: LooreColors, glow: Float, still: Boolean) {
         val time = wave.now
-        val y = size.height * ECG_REST
-        val most = size.height * ECG_REST * 0.95f
+        val y = size.height * LINE_REST
+        val most = size.height * LINE_REST * 0.95f
         val end = size.width - FROM_RIGHT.dp.toPx()
         listen(wave, wave.look())
 
@@ -235,9 +238,6 @@ private class CallLinePen {
         const val FAINT = 0.035f
         const val LINE = 2.25f
         const val PULSE_LINE = 3f
-
-        /** The height of the pulse's flat ends in its box. */
-        val ECG_REST = ECG_LINE.first().second / ECG_BOX.height.value
 
         /** A loud voice nearly fills the height, a quiet one is still seen. */
         fun height(value: Float): Float {
