@@ -208,15 +208,18 @@ struct VoiceView: View {
     }
 
     @ViewBuilder private var recordControl: some View {
-        if voice.phase == .ready {
+        if voice.isHandingOver {
+            // Stop was here a moment ago, and Record is as soon as it can record.
+            VoiceRoundButton(enabled: false, dimmed: 0.5, action: {}) { ProgressView().tint(LooreColor.accent) }
+                .accessibilityLabel("Stopping")
+                .accessibilityIdentifier("voice.handingOver")
+            // The recording has to say the last words, which may take a while.
+            if voice.state == .transcribing { cancelButton }
+        } else if voice.phase == .ready {
             VoiceRoundButton(enabled: online && !voice.isGleaning && !voice.approvalWaiting, action: startRecording) {
-                if voice.isRecordWaiting {
-                    ProgressView().tint(LooreColor.accent)
-                } else {
-                    RecordGlyph(enabled: online && !voice.approvalWaiting)
-                }
+                RecordGlyph(enabled: online && !voice.approvalWaiting)
             }
-            .accessibilityLabel(voice.isRecordWaiting ? "Starting" : "Record")
+            .accessibilityLabel("Record")
             .accessibilityIdentifier("voice.record")
             approvalLine
             gleanButton
@@ -280,19 +283,23 @@ struct VoiceView: View {
                 .foregroundStyle(LooreColor.textMuted)
                 .padding(.top, 16)
                 .accessibilityIdentifier("voice.thinking")
-            Button { voice.cancelProcessing() } label: {
-                Text("✕")
-                    .font(LooreFont.sans(12.8, .regular))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-            }
-            .buttonStyle(.plain)
-            .opacity(0.5)
-            .padding(.top, 32)
-            .accessibilityLabel("Cancel")
-            .accessibilityIdentifier("voice.cancel")
+            cancelButton
         }
+    }
+
+    private var cancelButton: some View {
+        Button { voice.cancelProcessing() } label: {
+            Text("✕")
+                .font(LooreFont.sans(12.8, .regular))
+                .foregroundStyle(LooreColor.textMuted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .opacity(0.5)
+        .padding(.top, 32)
+        .accessibilityLabel("Cancel")
+        .accessibilityIdentifier("voice.cancel")
     }
 
     private var playbackPhase: some View {
