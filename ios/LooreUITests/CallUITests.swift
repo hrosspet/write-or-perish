@@ -118,6 +118,8 @@ final class CallUITests: XCTestCase {
         element("voice.stop").tap()
         try wait("the usual reply", 30) { self.element("voice.continue").exists }
         XCTAssertEqual(state, "")
+        pass(2)
+        snapshot("reply-is-heard")
     }
 
     /// Where Loore has answered everything already, there is no reply after Stop. What stands
@@ -186,6 +188,13 @@ final class CallUITests: XCTestCase {
         try wait("the closing words are said", 30) { self.element("voice.continue").exists }
         try wait("and shown") { self.element("voice.closing").exists }
         snapshot("closing-words")
+        // Paused, its line comes to rest.
+        if element("voice.playPause").label == "Pause" {
+            element("voice.playPause").tap()
+            pass(4)
+            snapshot("closing-words-paused")
+            element("voice.playPause").tap()
+        }
         try wait("all is noted", 30) { !self.element("voice.noting").exists }
         XCTAssertTrue(element("voice.closing").exists)
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Call her on Sunday")).firstMatch

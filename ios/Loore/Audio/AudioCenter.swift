@@ -167,6 +167,17 @@ final class AudioCenter {
         }
     }
 
+    /// A piece of the reply that the player says, read once more (`ReplyLine`). The player's
+    /// own sound is not touched. nil: it can't be had.
+    func points(of url: URL) async -> SpeechPoints? {
+        guard let app else { return nil }
+        // An address of Loore's goes the app's own way, which signs it in.
+        let own = app.environment.url(path: "/").absoluteString
+        let address = url.absoluteString
+        let path = address.hasPrefix(own) ? "/" + address.dropFirst(own.count) : address
+        return await LiveCallNetwork(api: app.api).loadPoints(path)
+    }
+
     // MARK: A recording in progress (#438)
 
     /// A Voice turn from its recording to its transcript, a dictation from its

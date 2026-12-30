@@ -12,6 +12,8 @@ struct CallLine: View {
     var state: CallPicture.State
     /// The height the sound keeps to (less than the pulse's on a small screen).
     var room: CGFloat = 168
+    /// It begins as the drawn pulse, which goes ahead of it.
+    var hasPulse = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -23,7 +25,7 @@ struct CallLine: View {
                 guard let wave else { return }
                 // On paper a glow is a shadow: less of it.
                 pen.draw(context, size, wave: wave, state: state, room: room,
-                         glow: colorScheme == .light ? 0.5 : 1, still: reduceMotion)
+                         glow: colorScheme == .light ? 0.5 : 1, still: reduceMotion, hasPulse: hasPulse)
             }
         }
         .frame(maxWidth: .infinity)
@@ -89,7 +91,7 @@ final class CallLinePen {
     }
 
     func draw(_ context: GraphicsContext, _ size: CGSize, wave: CallWave, state: CallPicture.State,
-              room: Double, glow: Double, still: Bool) {
+              room: Double, glow: Double, still: Bool, hasPulse: Bool = true) {
         let time = wave.now
         let y = size.height * EcgView.restAt
         let most = room * EcgView.restAt * 0.95
@@ -111,7 +113,7 @@ final class CallLinePen {
         }
 
         // The drawn pulse, on its way out: from `left` to `right`, as strong as `sign`.
-        let start = began ?? time
+        let start = began ?? (hasPulse ? time : -.infinity)
         began = start
         let gone = (time - start) * Self.speed
         let left = (size.width - EcgView.box.width) / 2 - gone

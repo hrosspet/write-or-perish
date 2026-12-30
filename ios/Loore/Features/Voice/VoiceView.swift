@@ -304,12 +304,8 @@ struct VoiceView: View {
 
     private func playbackPhase(height: CGFloat) -> some View {
         VStack(spacing: 0) {
-            // On the smallest phones Loore's closing words would push Record under the tabs:
-            // the line makes room there. INTRODUCED HEURISTIC: less than 600 points.
-            if !showsClosing || height >= 600 {
-                EcgView(active: player.isPlaying, showScanline: false, dim: !player.isPlaying)
-            }
-            WaveformBars(animated: player.isPlaying).padding(.bottom, 24)
+            ReplySound(player: player, isLive: app.capabilities.liveCall, isLow: voice.isClosing && height < 600,
+                       read: app.audio.points(of:))
             VoicePlayerControls(player: player)
             VoiceChapterList(player: player)
             if showsClosing {

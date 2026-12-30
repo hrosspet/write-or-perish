@@ -245,7 +245,14 @@ enum CallSoundFile {
     }
 
     static func samples(_ data: Data) -> [Float]? {
-        guard !data.isEmpty else { return nil }
+        var all: [Float] = []
+        guard read(data, { all.append(contentsOf: $0) }), !all.isEmpty else { return nil }
+        return all
+    }
+
+    /// Hands them over bit by bit. False: this is no sound, or it breaks off.
+    static func read(_ data: Data, _ take: (ArraySlice<Float>) -> Void) -> Bool {
+        guard !data.isEmpty else { return false }
         let bytes = Bytes(data)
         return withExtendedLifetime(bytes) {
             var file: AudioFileID?
@@ -262,18 +269,17 @@ enum CallSoundFile {
                     return noErr
                 }, nil,
                 { Int64(Unmanaged<Bytes>.fromOpaque($0).takeUnretainedValue().data.count) }, nil, 0, &file)
-            guard status == noErr, let file else { return nil }
+            guard status == noErr, let file else { return false }
             defer { AudioFileClose(file) }
             var wrapped: ExtAudioFileRef?
-            guard ExtAudioFileWrapAudioFileID(file, false, &wrapped) == noErr, let wrapped else { return nil }
+            guard ExtAudioFileWrapAudioFileID(file, false, &wrapped) == noErr, let wrapped else { return false }
             defer { ExtAudioFileDispose(wrapped) }
             var format = AudioStreamBasicDescription(
                 mSampleRate: CallMixer.rate, mFormatID: kAudioFormatLinearPCM,
                 mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 4,
                 mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
             guard ExtAudioFileSetProperty(wrapped, kExtAudioFileProperty_ClientDataFormat,
-                                          UInt32(MemoryLayout.size(ofValue: format)), &format) == noErr else { return nil }
-            var all: [Float] = []
+                                          UInt32(MemoryLayout.size(ofValue: format)), &format) == noErr else { return false }
             let size = 4096
             var piece = [Float](repeating: 0, count: size)
             while true {
@@ -283,9 +289,9 @@ enum CallSoundFile {
                         mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
                     return ExtAudioFileRead(wrapped, &count, &list)
                 }
-                guard status == noErr else { return nil }
-                if count == 0 { return all.isEmpty ? nil : all }
-                all.append(contentsOf: piece.prefix(Int(count)))
+                guard status == noErr else { return false }
+                if count == 0 { return true }
+                take(piece.prefix(Int(count)))
             }
         }
     }
