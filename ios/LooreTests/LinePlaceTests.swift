@@ -18,8 +18,9 @@ final class LinePlaceTests: XCTestCase {
 
     func testRecordStaysInView() {
         // An iPhone SE: what is below the line needs a little more than half of the page.
-        let top = LinePlace.top(page: 510, content: 490, line: 233)
-        XCTAssertEqual(top + 490 - LinePlace.margin, 510)
+        let top = LinePlace.top(page: 510, content: 500, line: 233)
+        XCTAssertEqual(top + 500 - LinePlace.margin, 510)
+        XCTAssertLessThan(top + 233, 273, "above the conversation's place")
         // Longer than the page: from its beginning, and it scrolls.
         XCTAssertEqual(LinePlace.top(page: 510, content: 800, line: 300), 0)
     }
