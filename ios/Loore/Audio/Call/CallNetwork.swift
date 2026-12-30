@@ -194,7 +194,7 @@ struct CallTurnAnswer: Equatable {
     var then: CallThen?
     /// To Stop: the reply is Loore's closing turn, and its words may be said.
     var closing = false
-    var aloud = true
+    var aloud = false
     var message: String?
     var code: String?
     var ends = false
@@ -305,7 +305,8 @@ struct CallServer {
                     done(CallTurnAnswer(entryId: body["entry_id"]?.intValue, replyId: body["reply_id"]?.intValue,
                                         then: body["then"]?.stringValue.flatMap(CallThen.init),
                                         closing: body["closing"]?.boolValue == true,
-                                        aloud: body["aloud"]?.boolValue != false))
+                                        aloud: body["aloud"]?.boolValue == true,
+                                        code: body["code"]?.stringValue))
                 case .failure(let failure):
                     let errors = errors + (failure.status == nil ? 0 : 1)
                     if !failure.mayPass || errors >= Self.serverErrors { return done(.refusal(failure)) }
@@ -321,15 +322,18 @@ struct CallServer {
         attempt(0, 0)
     }
 
+    /// Known when the server knows it.
     /// - Parameter ended: it was not the person's voice that stopped it
-    func stopReply(_ replyId: Int, heard: Int, ended: Bool) {
+    func stopReply(_ replyId: Int, heard: Int, ended: Bool) -> CallLater<Bool> {
+        let done = CallLater<Bool>()
         var body: [String: JSONValue] = ["reply_id": .from(replyId), "heard": .from(heard)]
         if ended { body["ended"] = true }
         network.post(CallPath.stop, body, timeout: 60) { answer in
             // Tried once more: it stops a model that costs money.
-            guard case .failure(let failure) = answer, failure.mayPass else { return }
-            time.after(1000) { network.post(CallPath.stop, body, timeout: 60) { _ in } }
+            guard case .failure(let failure) = answer, failure.mayPass else { return done.set(true) }
+            time.after(1000) { network.post(CallPath.stop, body, timeout: 60) { _ in done.set(true) } }
         }
+        return done
     }
 
     func endCall(_ end: CallEnd, _ done: @escaping @MainActor (CallAnswer) -> Void) {

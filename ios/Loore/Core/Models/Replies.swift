@@ -46,6 +46,9 @@ struct LLMStatus: Decodable, Sendable {
     var stage: String?
     var batchSubmittedAt: Date?
     var feedPicksCount: Int?
+    /// Of Loore's closing turn after a live conversation: whether it has words to say.
+    /// `content` is there as soon as they are, also while its tools still run.
+    var aloud: Bool?
     /// Always present; each distinct string is toasted once (8 s) on completion.
     var warnings: [String]
     var node: StatusNode?
@@ -66,7 +69,7 @@ struct LLMStatus: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case status, progress, error, content, interrupted, stage, warnings, node
+        case status, progress, error, content, interrupted, stage, warnings, node, aloud
         case nodeId = "node_id"
         case errorCode = "error_code"
         case threadLength = "thread_length"
@@ -101,6 +104,7 @@ struct LLMStatus: Decodable, Sendable {
         feedPicksCount = c.tolerant(.feedPicksCount)
         warnings = c.tolerant(.warnings, default: [])
         node = c.tolerant(.node)
+        aloud = c.tolerant(.aloud)
     }
 }
 

@@ -300,6 +300,7 @@ final class CallSimulation {
         var events: [(type: String, data: String)] = []
         var streams: [Stream] = []
         var isStopped = false
+        var isUnheard = false
         var isDone = false
         init(id: Int, entryId: Int) {
             self.id = id
@@ -338,6 +339,7 @@ final class CallSimulation {
     }
     private var recording = Recording()
     private var finalKey: String? // of the turn that Stop sent
+    private var closings = 0 // those without words
     private var then: Int? // the entry the live time ended with
     private var again = 0
 
@@ -388,7 +390,11 @@ final class CallSimulation {
     private var isThere: Bool { serverIs == .up || serverIs == .deaf }
     private func index(of entry: Int?) -> Int? { entries.firstIndex { $0.id == entry } }
     private func replaceReply(_ entry: Int?) {
-        replies.values.filter { $0.entryId == entry }.forEach { $0.isStopped = true }
+        replies.values.filter { $0.entryId == entry }.forEach { ($0.isStopped, $0.isUnheard) = (true, true) }
+    }
+    /// Whether Stop brings Loore's closing turn (`live_call_closing.is_closing`).
+    private var isClosing: Bool {
+        replies.values.contains { !$0.isUnheard && $0.events.contains { $0.type == "text" } }
     }
 
     /// What the recording holds, joined with the entry it belongs to
@@ -439,12 +445,23 @@ final class CallSimulation {
         if then != nil { again += 1 }
         let replyId = isRecording ? nil : newReply(id!)
         var answer: [String: JSONValue] = ["entry_id": .from(id), "reply_id": .from(replyId)]
+        if isFinal { (answer["closing"], answer["aloud"]) = (.bool(isClosing), true) }
         if let lively = options.lively, !isFinal, time.now - beganAt > lively {
             answer["then"] = "record"
             then = then ?? id
         }
         note("TURN", "\(id!) reply \(replyId ?? 0) \(text)\(isRecording ? " + recording" : "")\(isFinal ? " final" : "")")
         return answer
+    }
+
+    /// Stop, and nothing is unanswered.
+    private func takeStop(_ body: [String: JSONValue]) -> [String: JSONValue] {
+        finalKey = body["key"]?.stringValue
+        recording.isOn = false
+        closings += 1
+        let id = isClosing ? newNode() : nil
+        note("CLOSES", "\(id ?? 0)")
+        return ["entry_id": .null, "reply_id": .from(id), "closing": .bool(id != nil), "aloud": .bool(id != nil)]
     }
 
     private func takeEnd(_ body: [String: JSONValue]) -> [String: JSONValue] {
@@ -497,7 +514,8 @@ final class CallSimulation {
             if recording.link == body["entry_id"]?.intValue { recording.link = nil }
             note("LETS GO", "before \(before) of \(body["entry_id"]?.intValue ?? 0)")
         case CallPath.turn:
-            if body["text"]?.stringValue?.isEmpty != false, body["recording"] == nil {
+            let isEmpty = body["text"]?.stringValue?.isEmpty != false && body["recording"] == nil
+            if isEmpty, body["final"] == nil {
                 return .failure(CallFailure(status: 400, body: ["error": "There are no words.", "code": "empty"]))
             }
             if finalKey != nil { return .failure(CallFailure(status: 404, body: ["code": "call_over"])) }
@@ -505,8 +523,11 @@ final class CallSimulation {
                 note("LIVE OVER")
                 return .failure(CallFailure(status: 409, body: ["code": "live_over"]))
             }
-            answer = takeTurn(body)
-        case CallPath.stop: replies[body["reply_id"]?.intValue ?? 0]?.isStopped = true
+            answer = isEmpty ? takeStop(body) : takeTurn(body)
+        case CallPath.stop:
+            let reply = replies[body["reply_id"]?.intValue ?? 0]
+            reply?.isStopped = true
+            reply?.isUnheard = body["heard"]?.intValue ?? 0 == 0
         case CallPath.end: answer = takeEnd(body)
         default: break
         }
@@ -1003,6 +1024,7 @@ final class CallSimulation {
         // One answer to an entry.
         let standing = replies.values.filter { !$0.isStopped }.map(\.entryId)
         if Set(standing).count < standing.count { problems.append("TWO REPLIES \(standing.sorted())") }
+        if closings > 1 { problems.append("CLOSED \(closings) TIMES") }
 
         // How well it went.
         let turns = requests.filter { $0.path == CallPath.turn }.map { $0.at - beganAt }

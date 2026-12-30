@@ -243,7 +243,7 @@ struct StreamingSessionStatus: Decodable, Sendable {
         llmNodeId = c.tolerant(.llmNodeId)
         userNodeId = c.tolerant(.userNodeId)
         closing = c.tolerant(.closing, default: false)
-        aloud = c.tolerant(.aloud, default: true)
+        aloud = c.tolerant(.aloud, default: false)
         warning = c.tolerant(.warning)
         warningCode = c.tolerant(.warningCode)
     }

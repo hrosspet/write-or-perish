@@ -70,9 +70,6 @@ struct CallOutcome: Equatable {
     /// Where a recording that goes on belongs, or what the answer to Stop follows.
     var parentId: Int?
     var node: Int?
-    /// The answer to Stop is Loore's closing turn, and its words may be said.
-    var closing = false
-    var aloud = true
     /// Loore has given an answer in it that was heard, in part at least.
     var hasAnswered = false
 }
@@ -102,6 +99,8 @@ final class CallSession {
     /// answered part to be let go of.
     static let savedWithin = 5000.0
     static let letGoWithin = 2000.0
+    /// And a Stop with nothing unanswered for the answer that it has interrupted.
+    static let stoppedWithin = 1000.0
 
     static let noAnswerText = "Loore couldn't answer. What you said is saved. Say something to try again."
     static let notSentText = "Loore can't be reached. What you said is kept and goes with your next words."
@@ -166,7 +165,7 @@ final class CallSession {
     private var isNothingLeft = false
     private var finalKey: String? // of the turn that Stop sent
     private var finalParent: Int?
-    private var final: CallTurnAnswer? // what the server said to it
+    private var interrupting = CallLater(true) // the server learns where Loore was interrupted
     private var stopped = CallLater(true)
 
     private var events: [CallEvent] = []
@@ -313,7 +312,7 @@ final class CallSession {
         case .silence: player.silence()
         case .stop(let replyId, let heard, let ended):
             onNote?(heard == 0 && !ended ? "an answer was dropped before it was heard" : "an answer was stopped after \(heard) characters")
-            server.stopReply(replyId, heard: heard, ended: ended)
+            interrupting = server.stopReply(replyId, heard: heard, ended: ended)
         case .deaf:
             isSayingItsLast = true
             stopHearing()
@@ -366,25 +365,30 @@ final class CallSession {
         starting.then { started in
             guard let started = started.start else { return } // the recording goes on
             body["call_id"] = .string(started.callId)
-            self.server.sendTurn(body, onTrouble: {
-                self.onNote?("turn \(number): no answer after \(took())")
-                tries += 1
-                self.dispatch(.trouble(key: key))
-            }, isTaken: {
-                // Its words went with Stop's turn, or are the recording's now.
-                self.isOver || (self.finalKey != nil && self.finalKey != key)
-            }, { answer in
-                self.onNote?("turn \(number) \(answer.refused ? "refused" : "taken") after \(took())")
-                if turn.missing, !answer.refused, let entryId = answer.entryId {
-                    self.dispatch(.taken(key: key))
-                    self.fromRecording(turn, started.callId, entryId, file) {
-                        self.onNote?("turn \(number): \($0.refused ? "no words" : "the words") from the recording after \(took())")
-                        self.turnAnswered(key, $0)
+            // The closing turn reads how far Loore's last answer was heard. Words are sent at
+            // once: the app may close.
+            let isEmpty = turn.final != nil && turn.text.isEmpty
+            self.time.within(Self.stoppedWithin, isEmpty ? [self.interrupting] : []) {
+                self.server.sendTurn(body, onTrouble: {
+                    self.onNote?("turn \(number): no answer after \(took())")
+                    tries += 1
+                    self.dispatch(.trouble(key: key))
+                }, isTaken: {
+                    // Its words went with Stop's turn, or are the recording's now.
+                    self.isOver || (self.finalKey != nil && self.finalKey != key)
+                }, { answer in
+                    self.onNote?("turn \(number) \(answer.refused ? "refused" : "taken") after \(took())")
+                    if turn.missing, !answer.refused, let entryId = answer.entryId {
+                        self.dispatch(.taken(key: key))
+                        self.fromRecording(turn, started.callId, entryId, file) {
+                            self.onNote?("turn \(number): \($0.refused ? "no words" : "the words") from the recording after \(took())")
+                            self.turnAnswered(key, $0)
+                        }
+                    } else {
+                        self.turnAnswered(key, answer)
                     }
-                } else {
-                    self.turnAnswered(key, answer)
-                }
-            })
+                })
+            }
         }
     }
 
@@ -393,10 +397,9 @@ final class CallSession {
             dispatch(.refused(key: key, message: answer.message ?? (answer.ends ? nil : Self.notSentText),
                               code: answer.code, ends: answer.ends, entryId: answer.entryId))
         } else {
-            if key == finalKey { final = answer }
             timing.answered(key, answer.replyId)
             dispatch(.answered(key: key, entryId: answer.entryId, replyId: answer.replyId, text: answer.text,
-                               then: answer.then))
+                               then: answer.then, closing: answer.closing, aloud: answer.aloud, code: answer.code))
         }
     }
 
@@ -642,9 +645,10 @@ final class CallSession {
         case .leave:
             onSettled?()
             return
-        case .answered(let replyId, let entryId):
-            outcome = CallOutcome(how: .answered(replyId: replyId, entryId: entryId), parentId: finalParent,
-                                  closing: final?.closing == true, aloud: final?.aloud != false)
+        case .answered(let replyId, let entryId, let closing):
+            outcome = CallOutcome(how: .answered(replyId: replyId, entryId: entryId, closing: closing), parentId: finalParent)
+        case .ended(let reason, let entryId, let code):
+            outcome = CallOutcome(how: .ended(reason, entryId: entryId, code: code))
         case .refused(let message, let code, let entryId):
             outcome = CallOutcome(how: .refused(message: message, code: code, entryId: entryId))
         case .recording(let reason, let parentId):

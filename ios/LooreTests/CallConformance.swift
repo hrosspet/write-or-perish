@@ -20,6 +20,42 @@ enum CallConformance {
     private static func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
     private static func flag(_ value: Any?) -> Bool { (value as? NSNumber)?.boolValue ?? false }
 
+    // MARK: After Stop
+
+    /// The web's `conformance/closing.json`.
+    static func closings(_ cases: [JSON]) -> [String] {
+        var different: [String] = []
+        for one in cases {
+            let start = one["start"] as? JSON ?? [:]
+            var closing = ClosingTurn(replyId: int(start["replyId"]) ?? 0, placeId: int(start["placeId"]),
+                                      aloud: flag(start["aloud"]))
+            var meta: Any?
+            func compare(_ view: Any?, _ step: Int) {
+                let mine: JSON = ["line": closing.isNoting, "text": plain(closing.text),
+                                  "meta": closing.showsCards ? meta ?? NSNull() : NSNull(), "plays": closing.plays,
+                                  "parent": closing.parent, "isOver": closing.isOver]
+                guard let view = view as? JSON, NSDictionary(dictionary: view) != NSDictionary(dictionary: mine) else { return }
+                different.append("\(one["name"] ?? ""), step \(step): \(mine) instead of \(view)")
+            }
+            compare(one["begins"], 0)
+            for (i, step) in (one["steps"] as? [[JSON]] ?? []).enumerated() where step.count == 2 {
+                switch text(step[0]["type"]) {
+                case "status":
+                    meta = step[0]["meta"]
+                    closing.take(.status(text(step[0]["status"]).map(TaskStatus.init(rawString:)),
+                                         content: text(step[0]["content"]),
+                                         aloud: isNull(step[0]["aloud"]) ? nil : flag(step[0]["aloud"])))
+                case "gone": closing.take(.gone)
+                case "lost": closing.take(.lost)
+                case "record": closing.take(.record)
+                default: different.append("\(one["name"] ?? ""): unknown \(step[0])")
+                }
+                compare(step[1], i + 1)
+            }
+        }
+        return different
+    }
+
     // MARK: The engine
 
     static func event(_ json: JSON) -> CallEvent? {
@@ -39,7 +75,8 @@ enum CallConformance {
         case "unmute": return .unmute
         case "answered":
             return .answered(key: key, entryId: int(json["entryId"]), replyId: int(json["replyId"]),
-                             text: text(json["text"]), then: text(json["then"]).flatMap(CallThen.init))
+                             text: text(json["text"]), then: text(json["then"]).flatMap(CallThen.init),
+                             closing: flag(json["closing"]), aloud: flag(json["aloud"]), code: text(json["code"]))
         case "trouble": return .trouble(key: key)
         case "taken": return .taken(key: key)
         case "refused":
@@ -102,24 +139,35 @@ enum CallConformance {
                     "missing": f.missing, "unheard": f.unheard]
         case .over(let how):
             switch how {
-            case .answered(let replyId, let entryId):
-                return ["type": "over", "reason": "answered", "replyId": plain(replyId), "entryId": plain(entryId)]
+            case .answered(let replyId, let entryId, let closing):
+                return ["type": "over"].merging(answered(replyId, entryId, closing)) { $1 }
+            case .ended(let reason, let entryId, let code):
+                return ["type": "over"].merging(ended(reason, entryId, code)) { $1 }
             case .refused(let message, let code, let entryId):
                 return ["type": "over", "reason": "refused", "message": plain(message), "code": plain(code),
                         "entryId": plain(entryId)]
             case .recording(let why, let parentId):
                 return ["type": "over", "reason": "recording", "why": why.rawValue, "parentId": plain(parentId)]
+                    .merging(why == .finalize ? [:] : ["gaveWay": true]) { $1 }
             case .leave: return ["type": "over", "reason": "leave"]
             }
         }
+    }
+
+    private static func answered(_ replyId: Int, _ entryId: Int?, _ closing: CallClosing?) -> JSON {
+        ["reason": "answered", "replyId": replyId, "entryId": plain(entryId)]
+            .merging(closing.map { ["closing": true, "aloud": $0.aloud, "why": $0.why.rawValue] } ?? [:]) { $1 }
+    }
+    private static func ended(_ reason: CallEndReason, _ entryId: Int?, _ code: String?) -> JSON {
+        ["reason": reason.rawValue, "entryId": plain(entryId)].merging(code.map { ["code": $0] } ?? [:]) { $1 }
     }
 
     private static func plain(_ over: CallPicture.Over) -> JSON {
         switch over {
         case .finished(let reason, let message, let code):
             return ["reason": reason.rawValue, "message": plain(message), "code": plain(code)]
-        case .answered(let replyId, let entryId):
-            return ["reason": "answered", "replyId": plain(replyId), "entryId": plain(entryId)]
+        case .answered(let replyId, let entryId, let closing): return answered(replyId, entryId, closing)
+        case .ended(let reason, let entryId, let code): return ended(reason, entryId, code)
         case .refused(let message, let code, let entryId):
             return ["reason": "refused", "message": plain(message), "code": plain(code), "entryId": plain(entryId)]
         case .recording(let why): return ["reason": "recording", "why": why.rawValue]

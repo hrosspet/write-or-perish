@@ -58,11 +58,12 @@ final class VoiceLiveTests: XCTestCase {
         }
 
         /// Stop's answer is Loore's closing turn.
-        func closes(_ replyId: Int, entryId: Int? = nil, after parentId: Int? = nil, aloud: Bool = true) {
+        func closes(_ replyId: Int, entryId: Int? = nil, after parentId: Int? = nil, aloud: Bool = true,
+                    why: CallEndReason = .stopped) {
             isOn = false
             onNode?(replyId)
-            onOver?(CallOutcome(how: .answered(replyId: replyId, entryId: entryId), parentId: parentId, node: replyId,
-                                closing: true, aloud: aloud, hasAnswered: true))
+            onOver?(CallOutcome(how: .answered(replyId: replyId, entryId: entryId, closing: .init(aloud: aloud, why: why)),
+                                parentId: parentId, node: replyId, hasAnswered: true))
         }
     }
 
@@ -656,7 +657,7 @@ final class VoiceLiveTests: XCTestCase {
         live.hasAnswered = true
         turn.stop()
         turn.start()
-        live.over(.answered(replyId: nil, entryId: nil), node: 101)
+        live.over(.ended(.stopped, entryId: nil, code: nil), node: 101)
         await wait("recording") { turn.state == .recording }
         XCTAssertEqual(live.log.filter { $0 == "press 101" }.count, 2)
     }
@@ -716,7 +717,7 @@ final class VoiceLiveTests: XCTestCase {
     /// It was left out (the usage limit), or had nothing to say: no error, and no usual reply.
     func testAClosingTurnThatNeverWas() async throws {
         await stopAfterAnAnswer()
-        live.over(.answered(replyId: nil, entryId: 100), node: 100)
+        live.over(.ended(.stopped, entryId: 100, code: "usage_limit"), node: 100)
         XCTAssertEqual(turn.phase, .ready)
         XCTAssertFalse(turn.isClosing)
 

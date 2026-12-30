@@ -961,7 +961,6 @@ struct VoiceChapterList: View {
 /// After a live conversation: that Loore notes it down, and then its closing words
 /// (docs/LIVE-CALL.md). They look like Loore's sentences during the conversation.
 struct ClosingWords: View {
-    static let noting = "Loore is noting this down."
     let isNoting: Bool
     let text: String?
 
@@ -976,7 +975,7 @@ struct ClosingWords: View {
                     .accessibilityIdentifier("voice.closing")
             }
             if isNoting {
-                Text(Self.noting)
+                Text(ClosingTurn.notingText)
                     .font(LooreFont.sans(14.4, .light))
                     .foregroundStyle(LooreColor.textMuted)
                     .accessibilityIdentifier("voice.noting")
@@ -986,7 +985,7 @@ struct ClosingWords: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 560)
         .onAppear {
-            if isNoting { AccessibilityNotification.Announcement(Self.noting).post() }
+            if isNoting { AccessibilityNotification.Announcement(ClosingTurn.notingText).post() }
         }
     }
 }

@@ -92,25 +92,20 @@ final class VoiceTurnController {
     /// whether it is so (`closing`); from Stop until it has, what the conversation knows
     /// counts (`VoiceLive.hasAnswered`).
     private(set) var isClosing = false
-    /// The closing reply is still being made: also after its words were said, while Loore
+    /// What the server says of it (the rules are the web's).
+    private var closing: ClosingTurn?
+    /// The closing turn is still being made: also after its words were said, while Loore
     /// notes things down in silence.
-    var isNoting: Bool { isClosing && !isClosingWritten }
+    var isNoting: Bool { isClosing && closing?.isNoting != false }
     /// Its words, without the changes it proposes (those are cards). They are there before
     /// it has noted everything down.
     var closingText: String? {
-        let text = ProposalParser.stripProposalSections(closingWords)
+        let text = ProposalParser.stripProposalSections(closing?.text)
         return text.isEmpty ? nil : text
     }
     /// Record was pressed before the last conversation's end was with the server: the next
     /// one begins as soon as it is.
     private(set) var isRecordWaiting = false
-    private var isClosingWritten = false
-    private var closingWords: String?
-    /// The server lets its words be said (`aloud`).
-    @ObservationIgnored private var isClosingAloud = true
-    /// Where the next conversation goes when the closing reply had nothing to say (its node
-    /// is gone then) or failed.
-    @ObservationIgnored private var closingParent: Int?
 
     // MARK: Glean (#435, #475)
 
@@ -521,7 +516,8 @@ final class VoiceTurnController {
         elapsed = draft.map { Double($0.chunkCount) * 15 } ?? 0
         liveEntryNoted = false
         secondsLive = 0
-        liveGaveWay = false
+        // Continued, it has no live conversation any more.
+        liveGaveWay = draft != nil && live != nil
         audio.refreshNowPlaying()
         // The same press starts the live conversation, on the microphone they share.
         // Without it (or where it can't start) the recording is all there is.
@@ -890,7 +886,6 @@ final class VoiceTurnController {
     private func beginStopping(closes: Bool) {
         timing.startTurn()
         isClosing = closes
-        closingParent = threadParentId
         state = .stopping
         endInterruption()
         // The cue first, so audio never stops between the mic and the reply.
@@ -1015,13 +1010,14 @@ final class VoiceTurnController {
         sessionId = nil
         if let node = outcome.node { threadParentId = node }
         switch outcome.how {
-        case .answered(let replyId?, let entryId):
+        case .answered(let replyId, let entryId, let closing):
             // As after a recording: the reply is on its way.
-            if state == .recording { beginStopping(closes: outcome.closing) }
+            if state == .recording { beginStopping(closes: closing != nil) }
+            if closing?.why == .quiet { sayNobodySpoke() }
             audio.switchToPlayback()
             turnUserNodeId = entryId ?? outcome.node
             entrySaved()
-            beginReply(replyId, closing: outcome.closing, aloud: outcome.aloud,
+            beginReply(replyId, closing: closing != nil, aloud: closing?.aloud == true,
                        under: entryId ?? outcome.parentId, generation)
             return
         case .refused(let message, let code, let entryId):
@@ -1029,19 +1025,25 @@ final class VoiceTurnController {
             liveRefused(code: code, message: message)
         case .finished(.refused, let message, let code):
             liveRefused(code: code, message: message)
-        case .finished(.quiet, _, _):
+        case .finished(.quiet, _, _), .ended(.quiet, _, _):
             finishQuietly()
-            notices.toast(Self.nobodySpokeMessage, duration: 8)
-            if !appIsActive() { notices.notify(.recordingStopped, body: Self.nobodySpokeMessage) }
+            sayNobodySpoke()
+        case .ended:
+            finishQuietly()
         case .finished(_, let message, _):
             finishQuietly()
             if let message { notices.toast(message, duration: 8) }
-        case .answered, .recording, .leave:
+        case .recording, .leave:
             finishQuietly()
         }
         // No reply is to be waited for: Glean starts under what there is.
         if let node = outcome.node { gleanAnchor = node }
         audio.refreshNowPlaying()
+    }
+
+    private func sayNobodySpoke() {
+        notices.toast(Self.nobodySpokeMessage, duration: 8)
+        if !appIsActive() { notices.notify(.recordingStopped, body: Self.nobodySpokeMessage) }
     }
 
     /// There is no answer to what was said last: said and shown as after a recording
@@ -1192,12 +1194,12 @@ final class VoiceTurnController {
 
     private func answeredLive(_ saved: [String: JSONValue]?) -> Bool {
         answeredLive(reply: saved?["llm_node_id"]?.intValue, entry: saved?["user_node_id"]?.intValue,
-                     closing: saved?["closing"]?.boolValue == true, aloud: saved?["aloud"]?.boolValue != false)
+                     closing: saved?["closing"]?.boolValue == true, aloud: saved?["aloud"]?.boolValue == true)
     }
 
     /// The recording has no transcript of its own, but its entry or its answer is in
     /// the thread: Stop was answered in the live conversation. Whether that is so.
-    private func answeredLive(reply: Int?, entry: Int?, closing: Bool = false, aloud: Bool = true) -> Bool {
+    private func answeredLive(reply: Int?, entry: Int?, closing: Bool = false, aloud: Bool = false) -> Bool {
         guard reply != nil || entry != nil || closing else { return false }
         if entry != nil { turnUserNodeId = entry }
         entrySaved()
@@ -1260,7 +1262,7 @@ final class VoiceTurnController {
             guard gen == generation else { return }
             turnUserNodeId = answer.userNodeId
             entrySaved()
-            beginReply(answer.llmNodeId, closing: false, aloud: true, under: answer.userNodeId, gen)
+            beginReply(answer.llmNodeId, closing: false, under: answer.userNodeId, gen)
         } catch {
             guard gen == generation else { return }
             if let block = VoiceAIBlock.from(error, fallback: threadParentId == nil ? .account : .thread) {
@@ -1319,23 +1321,21 @@ final class VoiceTurnController {
         beginReply(nodeId, generation)
     }
 
-    /// The reply after Stop is known: the usual one, or Loore's closing turn.
-    private func beginReply(_ nodeId: Int, closing: Bool, aloud: Bool, under parent: Int?, _ gen: Int) {
+    /// The reply after Stop is known: the usual one, or Loore's closing turn, under `place`.
+    private func beginReply(_ nodeId: Int, closing isClosing: Bool, aloud: Bool = false, under place: Int?, _ gen: Int) {
         timing.setTurnNode(nodeId)
         timing.mark("llm_node_known")
-        isClosing = closing
-        guard closing else {
+        guard isClosing else {
             // Record was offered in vain: this reply is waited for.
             endClosing()
             cueOn()
             beginReply(nodeId, gen)
             return
         }
+        self.isClosing = true
         if appIsActive() { cueOff() }
-        isClosingAloud = aloud
-        closingParent = parent ?? closingParent
-        // What is said next stands under it.
-        threadParentId = nodeId
+        closing = ClosingTurn(replyId: nodeId, placeId: place, aloud: aloud)
+        threadParentId = closing?.parent
         if isRecordWaiting, newTurnRefusal == nil {
             resetTurn(keepQueue: false)
             beginRecording(resume: nil)
@@ -1344,29 +1344,25 @@ final class VoiceTurnController {
         beginReply(nodeId, gen)
     }
 
-    /// Nothing is said of a closing reply that failed: the entry has everything, and the
-    /// thread shows it as any failed reply. One that had nothing to say is gone.
-    private func closingEndedWithoutWords() {
+    /// Nothing more comes of the closing turn. Nothing is said of one that failed, and one
+    /// that had nothing to say is gone.
+    private func closingEnds(_ event: ClosingTurn.Event) {
+        closing?.take(event)
         [llmTask, sseTask, reconcileTask].forEach { $0?.cancel() }
         textModeReplyId = nil
-        threadParentId = closingParent
-        gleanAnchor = closingParent
-        if turnHasAudio {
-            isClosingWritten = true
+        threadParentId = closing?.parent
+        gleanAnchor = threadParentId
+        if turnHasAudio || closingText != nil {
             finishGenerating()
         } else {
-            endClosing()
             finishQuietly()
         }
     }
 
     private func endClosing() {
         isClosing = false
+        closing = nil
         isRecordWaiting = false
-        isClosingWritten = false
-        closingWords = nil
-        isClosingAloud = true
-        closingParent = nil
     }
 
     private func beginReply(_ nodeId: Int, _ gen: Int) {
@@ -1394,8 +1390,8 @@ final class VoiceTurnController {
                     if await self.handleLLMStatus(status, nodeId, gen) { return }
                 } catch {
                     guard gen == self.generation, self.currentNodeId == nodeId, !Task.isCancelled else { return }
-                    if self.isClosing, (error as? APIError)?.status == 404 {
-                        self.closingEndedWithoutWords()
+                    if self.isClosing, let status = (error as? APIError)?.status, [404, 410].contains(status) {
+                        self.closingEnds(.gone)
                         return
                     }
                     if Date().timeIntervalSince(lastAnswer) > self.timings.llmErrorGiveUp {
@@ -1424,12 +1420,17 @@ final class VoiceTurnController {
         let terminal = [TaskStatus.completed, .failed, .cancelled].contains(status.status ?? .pending)
         // Attach as soon as TTS is pending/processing (the server chain sets
         // pending at node creation) or the reply is spoken while written.
-        if !track.attached && !terminal && (!isClosing || isClosingAloud) &&
+        if !track.attached && !terminal && closing?.plays != false &&
             (status.ttsStreaming || status.ttsTaskStatus == .pending || status.ttsTaskStatus == .processing) {
             attachTTS(nodeId, gen)
             track = nodes[nodeId] ?? track
         }
-        if isClosing, let words = status.content { closingWords = words }
+        switch status.status {
+        case .failed? where isClosing, .cancelled? where isClosing:
+            closingEnds(.status(.failed, content: nil, aloud: nil))
+            return true
+        default: closing?.take(.status(status.status, content: status.content, aloud: status.aloud))
+        }
         switch status.status {
         case .completed?:
             track.completed = true
@@ -1438,7 +1439,6 @@ final class VoiceTurnController {
             nodes[nodeId] = track
             toastWarnings(status.warnings)
             if status.continuationNodeId == nil {
-                isClosingWritten = isClosing
                 lastReplyNodeId = nodeId
                 replyContent = status.content ?? ""
                 toolCallsMeta = status.toolCallsMeta
@@ -1469,7 +1469,7 @@ final class VoiceTurnController {
                 }
                 return true
             }
-            if isClosing, !isClosingAloud {
+            if closing?.plays == false {
                 finishReply(nodeId, gen)
                 return true
             }
@@ -1478,9 +1478,6 @@ final class VoiceTurnController {
             if !track.allComplete && !track.restDelivered && !(track.attached && status.ttsStreaming) {
                 await triggerTTS(nodeId, gen)
             }
-            return true
-        case .failed? where isClosing, .cancelled? where isClosing:
-            closingEndedWithoutWords()
             return true
         case .failed?:
             if !failureToasted.contains(nodeId) {
@@ -1796,7 +1793,8 @@ final class VoiceTurnController {
         guard gen == generation, let track = nodes[nodeId] else { return }
         if isClosing {
             nodes[nodeId]?.failureHandled = true
-            closingVoiceFailed(message == nil, nodeId, gen)
+            // The turn is given up, or only its voice failed: its words can be read.
+            if message != nil { closingEnds(.lost) } else { closingVoiceFailed() }
             return
         }
         guard !track.failureHandled else {
@@ -1823,13 +1821,11 @@ final class VoiceTurnController {
         }
     }
 
-    /// Its words can still be read (`onlyVoice`), or it is not waited for any more.
-    private func closingVoiceFailed(_ onlyVoice: Bool, _ nodeId: Int, _ gen: Int) {
-        guard onlyVoice else { return closingEndedWithoutWords() }
-        isClosingAloud = false
+    private func closingVoiceFailed() {
+        closing?.voiceFailed()
         closeStream()
         reconcileTask?.cancel()
-        if turnHasAudio || isClosingWritten { finishGenerating() }
+        if turnHasAudio || !isNoting { finishGenerating() }
     }
 
     private func closeStream() {

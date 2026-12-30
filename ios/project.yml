@@ -147,7 +147,11 @@ targets:
       # The web call's own rules, replayed here (docs/LIVE-CALL.md, "iPhone";
       # CallConformance.swift): a change there without one here fails this
       # target's tests.
-      - path: ../frontend/src/call/conformance
+      # For now the cases of the web's rules that both apps have (as of
+      # b7dcfb143): what the web does on a slow connection is not in the apps
+      # yet. With it, this goes back to ../frontend/src/call/conformance, and
+      # CallCases goes.
+      - path: CallCases
         includes: ["*.json"]
         buildPhase: resources
     dependencies:

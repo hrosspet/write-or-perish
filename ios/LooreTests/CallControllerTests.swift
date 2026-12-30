@@ -167,6 +167,8 @@ final class CallControllerTests: XCTestCase {
         var items = 0
         var sent = 0 // frames of sound
         var nodes = 10
+        /// Stop brings Loore's closing turn.
+        var closes = false
         /// What reached the server: path and words.
         var arrived: [(path: String, text: String)] = []
         var starts: [[String: JSONValue]] = []
@@ -191,6 +193,11 @@ final class CallControllerTests: XCTestCase {
             nodes += 2
             var answer: [String: JSONValue] = ["call_id": .string("call\(nodes)"), "entry_id": .from(nodes),
                                                "reply_id": .from(nodes + 1)]
+            if body["final"] != nil { (answer["closing"], answer["aloud"]) = (.bool(closes), .bool(closes)) }
+            if body["final"] != nil, body["text"]?.stringValue?.isEmpty == true {
+                answer["entry_id"] = .null
+                if !closes { answer["reply_id"] = .null }
+            }
             if body["have_secret"] == nil {
                 answer["transcription"] = .object(["value": .string(secret), "url": "wss://example.invalid"])
             }
@@ -332,11 +339,49 @@ final class CallControllerTests: XCTestCase {
         time.pass(2000)
         XCTAssertEqual(networks[0].timesArrived("And my brother?"), 1)
         XCTAssertEqual(overs.count, 1)
-        guard case .answered(let replyId, let entryId)? = overs.first?.how else { return XCTFail("\(overs)") }
-        XCTAssertNotNil(replyId)
+        guard case .answered(_, let entryId, let closing)? = overs.first?.how else { return XCTFail("\(overs)") }
         XCTAssertNotNil(entryId)
+        XCTAssertNil(closing, "the server decides")
         XCTAssertFalse(call.isOn)
         XCTAssertFalse(call.stop(), "there is nothing to stop any more")
+    }
+
+    /// Nothing is unanswered: Loore only closes the conversation, once the server knows how
+    /// far its answer was heard.
+    func testStopWithNothingUnansweredAsksLooreToClose() async throws {
+        try start(in: 7)
+        XCTAssertFalse(call.hasAnswered)
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertTrue(call.hasAnswered)
+        networks[0].closes = true
+        // The second one means silence.
+        XCTAssertTrue(call.stop())
+        time.pass(1100)
+        XCTAssertTrue(call.stop())
+        time.pass(1000)
+        let after = networks[0].arrived.filter { [CallPath.stop, CallPath.turn].contains($0.path) }.suffix(2)
+        XCTAssertEqual(after.map(\.path), [CallPath.stop, CallPath.turn])
+        XCTAssertEqual(after.last?.text, "")
+        XCTAssertEqual(networks[0].timesArrived(to: CallPath.end), 0, "the server has ended it with that")
+        guard case .answered(_, nil, let closing)? = overs.first?.how else { return XCTFail("\(overs)") }
+        XCTAssertEqual(closing, CallClosing(aloud: true, why: .stopped))
+        XCTAssertNotNil(overs.first?.parentId, "it stands under Loore's last answer")
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(call.hasAnswered)
+    }
+
+    /// And nobody waits when that doesn't get through.
+    func testThatDoesNotGetThrough() async throws {
+        try start(in: 7)
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertTrue(call.stop())
+        time.pass(1100)
+        networks[0].isOnline = false
+        XCTAssertTrue(call.stop())
+        time.pass(1500)
+        XCTAssertEqual(overs.count, 0)
+        time.pass(1500)
+        XCTAssertEqual(overs.map(\.how), [.finished(.stopped, message: nil, code: nil)])
     }
 
     /// Stop, as the answer that was waited for begins.
@@ -377,7 +422,9 @@ final class CallControllerTests: XCTestCase {
         call.interruptionBegan()
         XCTAssertFalse(call.letsAnswerEnd)
         XCTAssertTrue(call.stop())
-        XCTAssertEqual(overs.count, 1, "at once: everything was answered")
+        XCTAssertEqual(call.picture?.state, .ending, "at once")
+        time.pass(500)
+        XCTAssertEqual(overs.map(\.how), [.ended(.stopped, entryId: nil, code: nil)], "everything was answered")
         XCTAssertFalse(call.isOn)
     }
 
