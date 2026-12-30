@@ -148,9 +148,9 @@ targets:
       # CallConformance.swift): a change there without one here fails this
       # target's tests.
       # For now the cases of the web's rules that both apps have (as of
-      # b7dcfb143): what the web does on a slow connection is not in the apps
-      # yet. With it, this goes back to ../frontend/src/call/conformance, and
-      # CallCases goes.
+      # f86c2e7aa, without those of a slow connection): what the web does on
+      # one is not in the apps yet. With it, this goes back to
+      # ../frontend/src/call/conformance, and CallCases goes.
       - path: CallCases
         includes: ["*.json"]
         buildPhase: resources

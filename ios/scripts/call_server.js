@@ -51,6 +51,7 @@ const mode = {
   closing: 'aloud', // the closing turn: aloud | silent (only shown) | nothing (to say) | failed
   closingWords: 1500, // ms until its words are there
   closingDone: 6000, // and until its tools are done
+  closingCard: false, // and have proposed a change to the todo list
 };
 const events = [];
 const unsent = []; // words that were understood, and are in no entry
@@ -278,7 +279,8 @@ function closes(under) {
   else if (mode.closing === 'failed') setTimeout(() => { reply.status = 'failed'; }, mode.closingWords);
   else {
     setTimeout(() => { reply.content = words; }, mode.closingWords);
-    setTimeout(() => { reply.status = 'completed'; }, mode.closingDone);
+    const card = mode.closingCard ? '\n\n### New Tasks\n- [ ] Call her on Sunday' : '';
+    setTimeout(() => { Object.assign(reply, { status: 'completed', content: words + card }); }, mode.closingDone);
   }
   return { reply_id: reply.id, closing: true, aloud: isAloud };
 }

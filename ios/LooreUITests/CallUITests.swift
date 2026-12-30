@@ -71,7 +71,7 @@ final class CallUITests: XCTestCase {
         _ = try happened("")
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
                     "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "startAfter": 0, "offers": false,
-                    "firstWord": 900, "closing": "aloud", "closingWords": 1500, "closingDone": 6000])
+                    "firstWord": 900, "closing": "aloud", "closingWords": 1500, "closingDone": 6000, "closingCard": false])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -176,6 +176,7 @@ final class CallUITests: XCTestCase {
         }
         XCTAssertGreaterThan(try happened("stop").count, 0, "she spoke over Loore")
         XCTAssertGreaterThan(try happened("let go").count, 0, "what is answered leaves the recording")
+        try server(["closingCard": true])
         element("voice.stop").tap()
         try wait("Record is back at once", 2) { self.element("voice.record").exists }
         XCTAssertTrue(element("voice.noting").exists)
@@ -186,7 +187,9 @@ final class CallUITests: XCTestCase {
         snapshot("closing-words")
         try wait("all is noted", 30) { !self.element("voice.noting").exists }
         XCTAssertTrue(element("voice.closing").exists)
-        snapshot("closed")
+        let task = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Call her on Sunday")).firstMatch
+        try wait("the change it proposes is a card") { task.exists }
+        snapshot("closed-with-a-card")
         XCTAssertTrue(try happened("finalize").isEmpty, "Stop was answered in the conversation")
 
         // The next recording is live again.
