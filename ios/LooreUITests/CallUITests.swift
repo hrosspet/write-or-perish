@@ -472,7 +472,10 @@ final class CallUITests: XCTestCase {
         try wait("it is live") { self.state == "Listening" }
         pass(20)
         snapshot("silence")
-        try wait("it ends", 220) { self.element("voice.record").exists }
+        // Three minutes. Nothing was answered yet, so it ends as with Stop: the recording has
+        // what live may not have heard, and is never dropped without a word.
+        try wait("it ends", 220) { self.element("voice.continue").exists }
+        XCTAssertEqual(try happened("finalize").count, 1)
         snapshot("silence-over")
     }
 }
