@@ -219,6 +219,8 @@ final class CallUITests: XCTestCase {
         try wait("words") { self.element("call.words").exists }
         pass(3)
         snapshot("words")
+        // Also with the phone on its side.
+        XCTAssertLessThan(element("voice.stop").frame.maxY, app.tabBars.firstMatch.frame.minY, "Stop above the tabs")
         try wait("Loore speaks", 60) { self.state == "Speaking" }
         pass(1)
         snapshot("speaking")

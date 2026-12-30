@@ -31,10 +31,12 @@ struct LiveScreen: View {
             let isLow = verticalSize == .compact || screen.size.height < 600 || textSize.isAccessibilitySize
             let soundHeight: CGFloat = isLow ? 124 : EcgView.box.height
             if verticalSize == .compact {
+                // The sound gives way, so that the buttons stand above the tab bar.
+                let left = max(44, min(soundHeight, screen.size.height - LiveButtons.height))
                 HStack(spacing: 40) {
                     LiveRoom(alignment: .center, showsEnd: hasWords || explains(state)) { said(state) }
                     VStack(spacing: 0) {
-                        sound(state, soundHeight)
+                        sound(state, left)
                         LiveButtons(voice: voice, call: call, state: state, elapsed: elapsed)
                     }
                     .frame(maxWidth: .infinity)
@@ -74,6 +76,7 @@ struct LiveScreen: View {
                 EcgView(active: !voice.isPaused, showScanline: !voice.isPaused)
                     .id(voice.isPaused)
                     .padding(.bottom, -32)
+                    .scaleEffect(min(1, height / 110))
             }
         }
         .frame(maxWidth: 440)
@@ -239,6 +242,9 @@ private struct LiveSaid: View {
 /// What happens, and Stop, where Record was. Beside it, quieter: the microphone, and
 /// where Loore is heard.
 private struct LiveButtons: View {
+    /// The state, the time below it, and Stop.
+    static let height: CGFloat = 132
+
     let voice: VoiceTurnController
     let call: CallController
     let state: LiveState
