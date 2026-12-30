@@ -12,12 +12,19 @@ from flask_login import current_user, login_required
 
 from backend.extensions import db
 from backend.models import Node
-from backend.utils import open_streams, voice_timing
+from backend.utils import call_recording, open_streams, voice_timing
+from backend.utils.audio_storage import is_storage_id
 from backend.utils.live_call import (
     CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
-    call_reported, charge_transcription, hint_languages, is_call_reply,
-    live_call_allowed, new_call, new_secret, one_at_a_time, outcome_of,
-    quiet_update, read_call, reply_nodes, stop_reply, was_said,
+    call_reported, charge_transcription, claim_recording, hint_languages,
+    is_call_reply,
+    link_recording, linked_entry, live_call_allowed, new_call, new_secret,
+    one_at_a_time, outcome_of, quiet_update, read_call, reply_nodes,
+    stop_reply, was_said,
+)
+from backend.utils.live_call_closing import (
+    below_closing, closing_fields, closing_under, has_tools, is_closing,
+    is_leaf, remember_closing, remembered_place,
 )
 from backend.utils.live_call_stream import reply_events
 from backend.utils.live_call_turns import (
@@ -47,6 +54,8 @@ CALL_OVER = ({"error": "This call is over. Start a new one.",
 NOT_FOUND = ({"error": "Not found", "code": "not_found"}, 404)
 BUSY = ({"error": "Loore is still saving what you said before. "
                   "Please try again.", "code": "call_busy"}, 503)
+LIVE_OVER = ({"error": "The live conversation is over. You can go on "
+                       "recording.", "code": "live_over"}, 409)
 TOO_LONG = ({"error": "This is too long for one turn.",
              "code": "text_too_long"}, 413)
 NO_SECRET = ({"error": "Loore can't listen right now. Please try again in "
@@ -99,6 +108,25 @@ def _call(data):
     return read_call(data.get("call_id"), current_user.id)
 
 
+def _in_its_thread(call, node):
+    """Whether *node* (or none) may be named in *call*: any of the
+    person's, or, for a call bound to one thread (before the start of a
+    free period), only one of that thread."""
+    if call.root is None:
+        return True
+    from backend.utils.thread_tree import thread_root_of
+    return (node is not None
+            and thread_root_of([node.id]).get(node.id) == call.root)
+
+
+def _session(data):
+    """The id of the recording that runs along, as the page names it, or
+    None."""
+    session = data.get("session")
+    return session if isinstance(session, str) and is_storage_id(
+        session) else None
+
+
 def _user():
     return current_user._get_current_object()
 
@@ -111,20 +139,27 @@ def start():
     """Whether the person may call here, and what the page needs to begin:
     ``{call_id, parent_id, transcription: {value, expires_at, url,
     model}}``. The refusals of a Voice recording's start, with the same
-    codes. No node is made."""
+    codes. No node is made.
+
+    ``have_secret`` true: the page still holds a good secret from a start a
+    few minutes ago; ``transcription`` is null then, and none is counted.
+    ``secret_of``: the call it came with. Another account's (a tab that stayed
+    open while somebody else signed in): this one gets its own."""
+    data = _json()
     try:
-        node_id = _id(_json().get("node_id"))
+        node_id = _id(data.get("node_id"))
     except ValueError:
         return _say(NOT_FOUND)
     user, parent = _user(), None
     if node_id is not None:
+        node_id = remembered_place(node_id, user.id)
         node = db.session.get(Node, node_id)
         if node is None or node.human_owner_id != user.id:
             return _say(NOT_FOUND)
         if node.deleted_at is not None:
             return jsonify({"error": "This entry was deleted.",
                             "code": "entry_deleted"}), 410
-        parent = alive_place(node_id, user.id)[0]
+        parent = below_closing(alive_place(node_id, user.id)[0], user.id)
     refused = refusal(user, parent)
     if refused is not None:
         return _say(refused)
@@ -136,10 +171,16 @@ def start():
     if refused is not None:
         return refused
     parent_id = parent.id if parent is not None else None
-    call, token = new_call(user.id)
-    given, refused = _secret(call)
-    if refused is not None:
-        return _say(refused)
+    from backend.utils import reflection_live
+    call, token = new_call(user.id, root=reflection_live.bound_to(user))
+    given = None
+    if data.get("have_secret") is not True or (
+            "secret_of" in data
+            and read_call(data["secret_of"], user.id) is None):
+        given, refused = _secret(call)
+        if refused is not None:
+            return _say(refused)
+    reflection_live.note_start(call)
     _warm(call, user, parent_id)
     return jsonify({"call_id": token, "parent_id": parent_id,
                     "transcription": given})
@@ -196,6 +237,28 @@ def secret():
 def turn():
     """The entry and the start of its reply: ``{entry_id, reply_id}``.
 
+    ``final`` true: the person pressed Stop; sent at every Stop, also when
+    nothing is unanswered (``text`` empty then). This one request saves what
+    was said and starts the reply to Stop; the call takes no other turn after
+    it. The answer says which one with ``closing``:
+
+    - true: Loore has answered in this call. The reflection is done for the
+      person, and Loore makes its closing turn (utils/live_call_closing): the
+      page shows Record again, plays its words when they come (``aloud``),
+      and goes on under ``reply_id``. ``reply_id`` null: it is left out
+      (``code`` says why, e.g. the usage limit), which is no error.
+    - false: the usual Voice reply to all of it (usual effort, every tool,
+      proposals), which the page follows as the one after a recording; or,
+      with ``reply_id`` null, there is nothing to do.
+
+    ``after`` names the key of a turn whose answer the page had not seen yet:
+    this one goes on with that turn's entry. ``promised``: Loore said it would
+    prepare a change at Stop.
+
+    ``session``: the recording that runs along (utils/call_recording). It
+    belongs to this entry from now on; with ``final`` it is over.
+    ``entry`` "glean": a new thread is started from the Glean card.
+
     A refusal (402, 403, 409, 429) keeps what was said: its body carries
     ``entry_id`` beside the usual ``error`` and ``code``, and ``reply_id``
     null. With ``recording`` true the words come from the entry's
@@ -234,48 +297,203 @@ def _turn(call, state, key, data, received):
     text = data.get("text")
     text = text.strip() if isinstance(text, str) else ""
     recording = data.get("recording") is True
+    final = data.get("final") is True
+    promised = (final and data.get("promised") is True
+                and _has_tools(data.get("parent_id")))
     if len(text) > MAX_TURN_CHARS:
         return TOO_LONG
-    if not text and not recording:
+    if not text and not recording and not final:
         return {"error": "There are no words in this turn.",
                 "code": "empty"}, 400
+    ended = state.get("final")
+    if ended and not (final and key and ended == key):
+        # Stop was answered, or is being: only that request may come again.
+        # (A turn that was still on its way: its words came with that one.)
+        return CALL_OVER
     try:
         parent_id, replaces = _id(data.get("parent_id")), _id(
             data.get("replaces"))
     except ValueError:
         return NOT_FOUND
+    session = _session(data)
     # The same request once more after its entry was written: that entry.
     written = state.get(f"e:{key}") if key else None
+    if (session is not None and not written
+            and not claim_recording(session, call)):
+        # The page has given Stop to the recording meanwhile: that writes
+        # these words down, and answers them.
+        return CALL_OVER
+    if final:
+        state.put(final=key or "-")
+        if replaces is None and isinstance(data.get("after"), str):
+            earlier = state.get(f"e:{data['after']}")
+            replaces = int(earlier) if earlier else None
+    elif not _goes_on(call, state, user, replaces):
+        return LIVE_OVER
+    if not text and not recording:
+        return _stop_without_words(call, state, user, data, parent_id,
+                                   session, promised)
     entry = call_entry(int(written), call) if written else None
     if entry is not None and not recording:
         # And its reply, when only the note of it is missing.
-        started = reply_under(entry, call)
+        started = reply_under(entry, call, final)
         if started is not None:
             state.put(entry=entry.id, reply=started)
-            return {"entry_id": entry.id, "reply_id": started}, 200
+            return {"entry_id": entry.id, "reply_id": started,
+                    **(_which(started) if final else {})}, 200
     if entry is None:
         entry, refused = _write(
             call, user, text or WAITING_FOR_RECORDING, parent_id, replaces,
-            data.get("seconds"), len(text), recording)
+            data.get("seconds"), len(text), recording, data.get("entry"))
         if refused is not None:
             return refused
         state.put(entry=entry.id, reply=None,
                   **({f"e:{key}": entry.id} if key else {}))
     entry_id = entry.id
+    if session is not None:
+        link_recording(session, call, entry_id)
     if recording:
         expect_recording(state, entry_id)
         return {"entry_id": entry_id, "reply_id": None}, 200
-    return _reply(call, state, user, entry, data.get("silent") is True,
-                  {"turn_received": received})
+    marks = {"turn_received": received}
+    if final:
+        return _final_reply(call, state, user, entry, session, marks,
+                            promised)
+    return _reply(call, state, user, entry, data.get("silent") is True, marks)
+
+
+def _has_tools(node_id):
+    """live_call_closing.has_tools for a node id as sent."""
+    try:
+        return has_tools(_id(node_id), current_user.id)
+    except ValueError:
+        return False
+
+
+def _goes_on(call, state, user, replaces):
+    """Whether a live turn is still taken. Before the start of a free
+    period the live time ends (utils/reflection_live): the entry it ended
+    with may be gone on with a few times, and nothing after it. A call's
+    final turn is not asked: there is one, so it is the one entry more."""
+    from backend.utils import reflection_live
+    if call.root is None:
+        return True
+    if reflection_live.is_overdue(user, call):
+        return False
+    last = state.get("then")
+    if not last:
+        return True
+    again = int(state.get("again") or 0) + 1
+    state.put(again=again)
+    return last == str(replaces) and again <= reflection_live.AGAIN_AFTER
+
+
+def _which(reply_id):
+    """live_call_closing.closing_fields of the reply to Stop."""
+    return closing_fields(db.session.get(Node, reply_id))
+
+
+def _final_reply(call, state, user, entry, session=None, marks=None,
+                 promised=False):
+    """The reply to Stop: the closing turn when Loore has answered in this
+    call, else the usual Voice reply. The recording that ran along is over
+    with it, also when there can be no reply: what was said is in the
+    thread."""
+    entry_id = entry.id
+    closing = is_closing(call, entry)
+    body, status = _reply(call, state, user, entry, False,
+                          None if closing else marks, final=True,
+                          promised=promised, closing=closing)
+    body, status = _as_final(state, body, status, closing, entry_id,
+                             promised)
+    _recording_over(session, user, entry_id, body)
+    return body, status
+
+
+def _as_final(state, body, status, closing, place_id, promised):
+    """The answer to Stop. A closing turn that is refused (the usage limit,
+    a change that waits for approval, a thread that is too long) is left
+    out: the person is done, and what they said is saved. But when Loore has
+    *promised* them a change, they are told, as of any refused reply."""
+    if not closing or promised and status != 200:
+        return {**body, "closing": False}, status
+    remember_closing(
+        state, body.get("reply_id") if status == 200 else None, place_id)
+    if status == 200:
+        return {**body, **_which(body["reply_id"])}, status
+    return {"entry_id": body.get("entry_id"), "reply_id": None,
+            "closing": True,
+            "code": body.get("code") or body.get("error")}, 200
+
+
+def _recording_over(session, user, entry_id, body):
+    """Stop was answered: the recording *session* is over. (One that the
+    page has finalized meanwhile finds the answer itself:
+    call_recording.end_with_stop.)"""
+    draft = (call_recording.own_recording(session, user.id)
+             if session is not None else None)
+    if draft is not None:
+        call_recording.end(draft, entry_id, body)
+
+
+def _stop_without_words(call, state, user, data, parent_id, session,
+                        promised):
+    """Stop, with nothing new said: the closing turn under Loore's last
+    answer. When there is none (no answer in this call yet, or a first
+    reflection, where Loore has no tools), nothing is made and the call is
+    over; but a change it *promised* is prepared in any case."""
+    charge_transcription(call, data.get("seconds"))
+    db.session.commit()
+    place, known = (alive_place(parent_id, user.id)
+                    if parent_id is not None else (None, False))
+    if not known or place is None or not _in_its_thread(call, place):
+        if promised or parent_id is not None and not known:
+            return NOT_FOUND
+        place = None
+    if place is not None:
+        there = closing_under(place, call)
+        started = (there.id if there is not None
+                   else reply_under(place, call, final=True) if promised
+                   else None)
+        if started is not None:
+            body = {"entry_id": None, "reply_id": started, **_which(started)}
+            _recording_over(session, user, None, body)
+            return body, 200
+    closing = (place is not None and _has_tools(place.id)
+               and is_closing(call, place))
+    # Written under in another window meanwhile: the conversation goes on
+    # there, and Loore's next turn knows all of it.
+    if not promised and not (closing and is_leaf(place)):
+        return _nothing_to_do(state, user, session)
+    reply_id, refused = start_reply(call, user, place, final=True,
+                                    promised=promised, closing=closing)
+    body, status = (({**refused[0], "reply_id": None}, refused[1])
+                    if refused is not None
+                    else ({"reply_id": reply_id}, 200))
+    body, status = _as_final(state, {**body, "entry_id": None}, status,
+                             closing, place.id if place is not None else None,
+                             promised)
+    _recording_over(session, user, None, body)
+    return body, status
+
+
+def _nothing_to_do(state, user, session):
+    draft = (call_recording.own_recording(session, user.id)
+             if session is not None else None)
+    if draft is not None:
+        _nothing_unsent(state, draft, user)
+    return {"entry_id": None, "reply_id": None, "closing": False}, 200
 
 
 def _write(call, user, text, parent_id, replaces, seconds, chars,
-           recording=False):
+           recording=False, card=None):
     """Save *text* as the turn's entry and commit: (entry, None), or
     (None, answer) for an id that is not the person's."""
     earlier = 0
     if replaces is not None:
         entry = call_entry(replaces, call)
+        if entry is not None and not _in_its_thread(call, entry):
+            return None, NOT_FOUND
         if entry is None:
             gone = db.session.get(Node, replaces)
             if (gone is None or gone.user_id != user.id
@@ -284,6 +502,8 @@ def _write(call, user, text, parent_id, replaces, seconds, chars,
             # Deleted in another window meanwhile: a new entry.
             parent = (alive_place(gone.parent_id, user.id)[0]
                       if gone.parent_id else None)
+            if not _in_its_thread(call, parent):
+                return None, NOT_FOUND
             entry = new_entry(call, user, text, parent)
         else:
             entry, earlier = go_on_with(entry, call, user, text, recording)
@@ -293,20 +513,32 @@ def _write(call, user, text, parent_id, replaces, seconds, chars,
             parent, known = alive_place(parent_id, user.id)
             if not known:
                 return None, NOT_FOUND
-        entry = new_entry(call, user, text, parent)
+        if not _in_its_thread(call, parent):
+            return None, NOT_FOUND
+        entry = new_entry(call, user, text, parent, card)
     charge_transcription(call, seconds, chars - earlier)
     db.session.commit()
     return entry, None
 
 
-def _reply(call, state, user, entry, silent, marks=None):
+def _reply(call, state, user, entry, silent, marks=None, final=False,
+           promised=False, closing=False):
+    from backend.utils import reflection_live
     entry_id = entry.id
-    reply_id, refused = start_reply(call, user, entry, silent, marks)
+    # Before the start of a free period: what follows this answer
+    # (reflection_live: "record", "close"), or None.
+    then = None if final else reflection_live.after_this_answer(
+        user, call, entry)
+    reply_id, refused = start_reply(call, user, entry, silent, marks, final,
+                                    promised, then,
+                                    **({"closing": True} if closing else {}))
     if refused is not None:
         body, status = refused
         return {**body, "entry_id": entry_id, "reply_id": None}, status
-    state.put(entry=entry_id, reply=reply_id)
-    return {"entry_id": entry_id, "reply_id": reply_id}, 200
+    state.put(entry=entry_id, reply=reply_id,
+              **({"then": entry_id} if then else {}))
+    return {"entry_id": entry_id, "reply_id": reply_id,
+            **({"then": then} if then else {})}, 200
 
 
 @call_bp.route("/reply/<int:reply_id>", methods=["GET"])
@@ -351,7 +583,9 @@ def timing():
 @callers_only
 def stop():
     """The person spoke over the reply: ``{parent_id}``, where their next
-    entry goes (null: the reply is gone and so is what it answered)."""
+    entry goes (null: the reply is gone and so is what it answered).
+    ``ended``: it was not their voice that stopped it, but Stop, a page
+    that was left, or live giving way to the recording."""
     data = _json()
     try:
         reply_id = _id(data.get("reply_id"))
@@ -368,10 +602,48 @@ def stop():
         return _say(NOT_FOUND)
     try:
         with one_at_a_time(current_user.id):
-            tip = stop_reply(reply_id, current_user.id, int(heard))
+            tip = stop_reply(reply_id, current_user.id, int(heard),
+                             ended=data.get("ended") is True)
     except CallBusy:
         return _say(BUSY)
     return jsonify({"parent_id": tip})
+
+
+@call_bp.route("/recording", methods=["POST"])
+@login_required
+@callers_only
+def recording():
+    """What the running recording ``session`` holds from before its chunk
+    ``before`` is in the thread, with its own sound (entry ``entry_id``),
+    and answered: it is let go of there. What follows belongs under
+    ``parent_id``: ``{parent_id}``, the place found for it."""
+    data = _json()
+    call, session = _call(data), _session(data)
+    if call is None:
+        return _say(CALL_OVER)
+    before = data.get("before")
+    try:
+        entry_id, parent_id = _id(data.get("entry_id")), _id(
+            data.get("parent_id"))
+    except ValueError:
+        return _say(NOT_FOUND)
+    draft = (call_recording.own_recording(session, current_user.id)
+             if session else None)
+    if (draft is None or isinstance(before, bool)
+            or not isinstance(before, int)
+            or not 0 <= before <= call_recording.MAX_CHUNKS):
+        return _say(NOT_FOUND)
+    place = (alive_place(parent_id, current_user.id)[0]
+             if parent_id is not None else None)
+    if parent_id is not None and not _in_its_thread(call, place):
+        return _say(NOT_FOUND)
+    parent_id = place.id if place is not None else None
+    call_recording.let_go(draft, before, parent_id)
+    # Not when the next entry has been sent meanwhile: it is that one's now.
+    linked = linked_entry(session, current_user.id)
+    if linked is not None and linked[1] == entry_id:
+        link_recording(session, call, None)
+    return jsonify({"parent_id": parent_id})
 
 
 @call_bp.route("/entry/<int:entry_id>/audio", methods=["POST"])
@@ -423,6 +695,7 @@ def entry_audio(entry_id):
                  audio_mime_type=file.mimetype)
     db.session.commit()
     call_reported(call)
+    call_recording.entry_has_sound(call, entry_id)
     if not transcribe:
         return jsonify({"entry_id": entry_id})
     refused = _transcribe(call, entry_id, url, file, seconds[0], deadline)
@@ -536,6 +809,9 @@ def _with_transcript(call, entry_id, deadline):
             if started is not None:
                 body, code = {"entry_id": entry_id,
                               "reply_id": started}, 200
+            elif state.get("final"):
+                # Stop has its own answer.
+                body, code = {"entry_id": entry_id, "reply_id": None}, 200
             else:
                 body, code = _reply(call, state, _user(), entry,
                                     request.form.get("silent") == "1",
@@ -551,7 +827,16 @@ def _with_transcript(call, entry_id, deadline):
 def end():
     """The call is over: ``{entry_id}``. Words not yet sent become an
     entry without a reply; with ``recording`` true the entry waits for its
-    recording. Also as a beacon, when the page closes."""
+    recording. Also as a beacon, when the page closes.
+
+    ``session``: the recording that ran along, when the page is left
+    without Stop. While words are unsent it is what holds them, and more of
+    them than the page knows: no entry is written, and the Voice page
+    offers to go on with the recording, as after any that was interrupted.
+    Only when none of its sound has arrived yet, the words become an entry
+    here, and the recording goes on with that one. The same offer is made
+    when live has heard no word at all, or (``unheard`` true) sound it has
+    no word of since the last answer: only what was answered is let go."""
     data = _json()
     call = _call(data)
     if call is None:
@@ -569,9 +854,29 @@ def _end(call, state, data):
         parent_id = _id(data.get("parent_id"))
     except ValueError:
         return NOT_FOUND
-    if not text and data.get("recording") is not True:
+    session = _session(data)
+    draft = (call_recording.own_recording(session, user.id)
+             if session else None)
+    has_words = bool(text) or data.get("recording") is True
+    # Nothing live has a word of is ever deleted unasked: neither a
+    # recording in which it heard none at all, nor sound it could not write
+    # down.
+    unheard = not has_words and (
+        data.get("unheard") is True or state.newest()[0] is None)
+    if draft is not None and (
+            unheard or has_words and call_recording.holds_sound(draft)):
+        charge_transcription(call, data.get("seconds"), len(text))
+        place = (alive_place(parent_id, user.id)[0]
+                 if parent_id is not None else None)
+        if place is not None and _in_its_thread(call, place):
+            draft.parent_id = place.id
+        db.session.commit()
+        return {"entry_id": None, "recording": True}, 200
+    if not has_words:
         charge_transcription(call, data.get("seconds"))
         db.session.commit()
+        if draft is not None:
+            _nothing_unsent(state, draft, user)
         return {"entry_id": None}, 200
     text = text or WAITING_FOR_RECORDING
     # Sent twice (a beacon beside the request it was to replace, or a turn
@@ -590,7 +895,25 @@ def _end(call, state, data):
     state.put(entry=entry_id, reply=None)
     if data.get("recording") is True:
         expect_recording(state, entry_id)
+    if draft is not None:
+        link_recording(session, call, entry_id)
     return {"entry_id": entry_id}, 200
+
+
+def _nothing_unsent(state, draft, user):
+    """The page was left when all that was said is in the thread, and
+    answered: the running recording is over. If the page had no time to
+    send the last entry's own recording, this one becomes it."""
+    linked = linked_entry(draft.session_id, user.id)
+    if linked is None or linked[1] is None:
+        call_recording.drop(draft)
+        return
+    reply_id = state.newest()[1]
+    reply = db.session.get(Node, reply_id) if reply_id else None
+    there = reply is not None and reply.deleted_at is None
+    call_recording.end(draft, linked[1], {
+        "reply_id": reply_id if there else None,
+        "error": "The conversation ended here."}, seconds=10)
 
 
 def _is_under(entry, parent_id, user_id):
@@ -602,6 +925,9 @@ def _is_under(entry, parent_id, user_id):
     places = {place.id if place is not None else None}
     if parent_id is not None:
         places |= {node.id for node in reply_nodes(parent_id, user_id)}
+        # Under the closing text of the conversation before.
+        below = below_closing(place, user_id)
+        places.add(below.id if below is not None else None)
     above = db.session.get(Node, entry.parent_id) if entry.parent_id else None
     return above is not None and (
         above.id in places

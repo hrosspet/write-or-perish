@@ -329,6 +329,35 @@ describe('finalizing poll on a return to the page (#374)', () => {
     console.error.mockRestore();
   });
 
+  test('a recording that left nothing but a warning is over, too', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({
+      data: { streaming_status: 'completed', content: '', warning: 'No sound.' },
+    }));
+    const onComplete = jest.fn();
+    await startFinalizing({ onComplete });
+    act(() => becomeVisible());
+    await settle();
+    expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
+      content: '', warning: 'No sound.', llmNodeId: null,
+    }));
+  });
+
+  test.each([[{ tools: false }], [{}]])(
+    'the closing turn, and whether Loore has tools there: %j', async (more) => {
+      mockGet.mockImplementation(() => Promise.resolve({
+        data: {
+          streaming_status: 'completed', content: 'Good.', llm_node_id: 14, closing: true, aloud: true, ...more,
+        },
+      }));
+      const onComplete = jest.fn();
+      await startFinalizing({ onComplete });
+      act(() => becomeVisible());
+      await settle();
+      const [said] = onComplete.mock.calls[0];
+      expect(said).toMatchObject({ llmNodeId: 14, closing: true, aloud: true });
+      expect(said.tools).toBe(more.tools);
+    });
+
   test('being shown again, a cache restore and going online each check at once', async () => {
     mockGet.mockImplementation(() => Promise.resolve(processingAnswer()));
     await startFinalizing();

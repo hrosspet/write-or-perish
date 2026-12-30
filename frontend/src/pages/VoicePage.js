@@ -1,7 +1,9 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
-import { FiPhone } from 'react-icons/fi';
+import CallFrame from '../call/CallFrame';
+import ClosingTurn from '../call/ClosingTurn';
+import PlayedSound from '../call/PlayedSound';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
@@ -13,7 +15,6 @@ import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import EcgAnimation from '../components/EcgAnimation';
-import LooreTooltip from '../components/LooreTooltip';
 import OfflineBanner from '../components/OfflineBanner';
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
@@ -33,8 +34,7 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
-import { isExplained, keepPress } from '../call/press';
-import '../call/call.css';
+import CallScreen from '../call/CallScreen';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -239,9 +239,12 @@ function ThreadLimitActions({ threadId, onNewThread }) {
 // thread. The way on is a new thread (*onNewThread*: a fresh Voice
 // session). Same text as the server's refusal and the iPhone app.
 // *footer*: shown under the buttons (a change still waiting's line).
-export function VoiceThreadTooLong({ threadId, onNewThread, message, footer = null }) {
+export function VoiceThreadTooLong({
+  threadId, onNewThread, message, footer = null, above = null,
+}) {
   return (
     <div style={containerStyle}>
+      {above}
       <p style={{
         fontFamily: 'var(--serif)',
         fontStyle: 'italic',
@@ -272,12 +275,14 @@ export function VoiceThreadTooLong({ threadId, onNewThread, message, footer = nu
   );
 }
 
-export function VoiceNeedsAi({ scope, threadId, onNewThread, limitMessage, footer = null }) {
+export function VoiceNeedsAi({
+  scope, threadId, onNewThread, limitMessage, footer = null, above = null,
+}) {
   if (scope === 'too_long') {
     return (
       <VoiceThreadTooLong
         threadId={threadId} onNewThread={onNewThread} message={limitMessage}
-        footer={footer}
+        footer={footer} above={above}
       />
     );
   }
@@ -503,7 +508,7 @@ function VoiceSession({
 
   const {
     interruptedDraft, checked: recoveryChecked,
-    handleDiscard, clearInterrupted,
+    handleDiscard, clearInterrupted, checkInterrupted,
   } = recovery;
   const finishRefusal = useFinishRefusal(blocked ? interruptedDraft : null, parentId);
 
@@ -597,7 +602,8 @@ function VoiceSession({
   const {
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
-    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId,
+    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId, liveCall,
+    closing,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -651,6 +657,17 @@ function VoiceSession({
     // The server refused a recording: a change waits here (one this page
     // had not seen, e.g. made on another device).
     onApprovalPending: () => refreshApprovals(threadTip(), { open: true }),
+    // Every recording is a live conversation (LIVE_CALL_V1,
+    // docs/LIVE-CALL.md). Stop's answer comes as after any recording.
+    live: !!user?.live_call,
+    craftMode: !!user?.craft_mode,
+    onLiveNode: (nodeId) => { lastLlmNodeIdRef.current = nodeId; },
+    onLiveOver: ({ node }) => {
+      if (!node) return;
+      setReflectionKey(node);
+      setGleanAnchor(node);
+    },
+    onInterruptedLeft: checkInterrupted,
   });
 
   setThreadParentIdRef.current = setThreadParentId;
@@ -910,25 +927,6 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
-  // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
-  // one. This press starts it, once a call has been explained.
-  const callButton = user?.live_call ? (
-    <LooreTooltip text="Start a call" describe={false} wrap>
-      <button
-        type="button"
-        className="start-a-call"
-        aria-label="Start a call"
-        disabled={!canRecord}
-        onClick={() => {
-          const tip = threadTip();
-          if (isExplained()) keepPress();
-          navigate(tip ? `/call?node=${tip}` : '/call');
-        }}
-      >
-        <FiPhone aria-hidden="true" />
-      </button>
-    </LooreTooltip>
-  ) : null;
   const recordTitle = recordBlocked
     ? 'Approve or reject the waiting change first' : undefined;
 
@@ -975,6 +973,11 @@ function VoiceSession({
     );
   }
 
+  // Loore's closing turn after a live conversation: beside Record while it is
+  // made, and its words when they are there.
+  const isClosing = !!closing && (closing.line || !!closing.text);
+  const closingTurn = isClosing ? <ClosingTurn closing={closing} /> : null;
+
   // Blocked: no fresh turn. Shown after an interrupted recording was
   // finished or could not be resumed, or once a reply took the thread to
   // its limit. A change still waiting keeps its line and dialog here: it is
@@ -987,6 +990,7 @@ function VoiceSession({
   if (reflectionClosed && phase === 'ready') {
     return (
       <div style={containerStyle}>
+        {closingTurn}
         <FirstReflectionClosed
           readPath={`/node/${getThreadParentId?.() || threadId}`}
           style={{ margin: '0 auto' }}
@@ -1004,6 +1008,7 @@ function VoiceSession({
           onNewThread={onNewThread}
           limitMessage={limitMessage}
           footer={waitingLine}
+          above={closingTurn}
         />
         {approvalDialog}
       </>
@@ -1018,43 +1023,31 @@ function VoiceSession({
     let question = entryQuestion(user);
     if (gleanAsks) question = GLEAN_QUESTION;
     else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
-    return (
-      <div style={containerStyle}>
-        {textModeButton}
-        {question && <p style={{
-          fontFamily: 'var(--serif)',
-          fontStyle: 'italic',
-          fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
-          fontWeight: 300,
-          color: 'var(--text-muted)',
-          marginBottom: gleanAsks ? '10px' : '40px',
-          maxWidth: '640px',
-          textAlign: 'center',
-        }}>
-          {question}
-        </p>}
-        {gleanAsks && (
-          <p style={{
-            fontFamily: 'var(--sans)',
-            fontSize: '0.85rem',
-            fontWeight: 300,
-            color: 'var(--text-muted)',
-            lineHeight: 1.6,
-            margin: '0 0 40px 0',
-            maxWidth: '560px',
-            textAlign: 'center',
-          }}>
-            {gleanLine(gleanSource)}
-          </p>
-        )}
-
-        <EcgAnimation
-          key={phase}
-          active={phase === 'recording' && !streaming.isPaused}
-          dim={phase === 'ready'}
-          showScanline={phase === 'recording' && !streaming.isPaused}
-        />
-
+    if (phase === 'recording' && user?.live_call) {
+      return (
+        <CallScreen
+          live={liveCall}
+          question={question}
+          time={formatDuration(streaming.duration || 0)}
+          isStopping={isStopping}
+          isPaused={streaming.isPaused}
+          onStop={handleStop}
+          onResume={handleResumeRecording}
+        >
+          {textModeButton}
+        </CallScreen>
+      );
+    }
+    const pulse = (
+      <EcgAnimation
+        key={phase}
+        active={phase === 'recording' && !streaming.isPaused}
+        dim={phase === 'ready'}
+        showScanline={phase === 'recording' && !streaming.isPaused}
+      />
+    );
+    const below = (
+      <>
         {phase === 'recording' && (
           <WaveformBars animated={!isStopping && !streaming.isPaused} />
         )}
@@ -1128,7 +1121,9 @@ function VoiceSession({
                 notifySubscriptionRequired();
                 return;
               }
-              handleStart();
+              // It leaves the closing turn to itself, too.
+              if (isClosing) handleContinue(voiceReset);
+              else handleStart();
             }}
             disabled={!canRecord}
             title={recordTitle}
@@ -1151,9 +1146,18 @@ function VoiceSession({
 
         {phase === 'ready' && waitingLine}
 
-        {phase === 'ready' && gleanButton}
+        {phase === 'ready' && isClosing && (
+          <ProposalInline
+            size="roomy"
+            content={llmContent}
+            nodeId={lastLlmNodeIdRef.current}
+            toolCallsMeta={toolCallsMeta}
+            onContentChange={setLlmContent}
+            onError={(msg, ms) => addToast(msg, ms)}
+          />
+        )}
 
-        {phase === 'ready' && callButton}
+        {phase === 'ready' && gleanButton}
 
         {phase === 'recording' && (
           streaming.isPaused && !isStopping ? (
@@ -1199,16 +1203,55 @@ function VoiceSession({
           )
         )}
         {approvalDialog}
+      </>
+    );
+    // After a live conversation: in the frame that its screen had.
+    if (phase === 'ready' && isClosing) {
+      return (
+        <CallFrame corner={textModeButton} above={closingTurn} sound={pulse}>{below}</CallFrame>
+      );
+    }
+    return (
+      <div style={containerStyle}>
+        {textModeButton}
+        {question && <p style={{
+          fontFamily: 'var(--serif)',
+          fontStyle: 'italic',
+          fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          marginBottom: gleanAsks ? '10px' : '40px',
+          maxWidth: '640px',
+          textAlign: 'center',
+        }}>
+          {question}
+        </p>}
+        {gleanAsks && (
+          <p style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--text-muted)',
+            lineHeight: 1.6,
+            margin: '0 0 40px 0',
+            maxWidth: '560px',
+            textAlign: 'center',
+          }}>
+            {gleanLine(gleanSource)}
+          </p>
+        )}
+
+        {pulse}
+        {below}
       </div>
     );
   }
 
   // --- PROCESSING STATE ---
   if (phase === 'processing') {
-    return (
-      <div style={containerStyle}>
-        {textModeButton}
-        <EcgAnimation active={true} showScanline={false} />
+    const pulse = <EcgAnimation active={true} showScanline={false} />;
+    const below = (
+      <>
         <PulsingDot />
         <p style={{
           fontFamily: 'var(--sans)',
@@ -1238,23 +1281,22 @@ function VoiceSession({
         >
           ✕
         </button>
+      </>
+    );
+    if (user?.live_call) return <CallFrame corner={textModeButton} sound={pulse}>{below}</CallFrame>;
+    return (
+      <div style={containerStyle}>
+        {textModeButton}
+        {pulse}
+        {below}
       </div>
     );
   }
 
   // --- PLAYBACK STATE ---
 
-  return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      minHeight: 'calc(100vh - 120px)',
-      padding: '40px 24px',
-      background: 'radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)',
-      position: 'relative',
-    }}>
-      {textModeButton}
+  const pulse = (
+    <>
       <EcgAnimation
         active={audio.isPlaying}
         dim={!audio.isPlaying}
@@ -1264,7 +1306,24 @@ function VoiceSession({
       <div style={{ marginBottom: '24px' }}>
         <WaveformBars animated={audio.isPlaying} />
       </div>
-
+    </>
+  );
+  // With the live conversation: in the frame of its screen, so that nothing
+  // moves when that gives way to this. Its cards come while it is read aloud,
+  // so there they stand below Record.
+  const isInFrame = !!user?.live_call;
+  const cards = (
+    <ProposalInline
+      size="roomy"
+      content={llmContent}
+      nodeId={lastLlmNodeIdRef.current}
+      toolCallsMeta={toolCallsMeta}
+      onContentChange={setLlmContent}
+      onError={(msg, ms) => addToast(msg, ms)}
+    />
+  );
+  const player = (
+    <>
       {/* Audio controls */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>
         <button onClick={() => audio.skipBackward()} title="Skip back 10s" style={controlButtonStyle()}>
@@ -1417,16 +1476,9 @@ function VoiceSession({
         </div>
       )}
 
-      <ProposalInline
-        size="roomy"
-        content={llmContent}
-        nodeId={lastLlmNodeIdRef.current}
-        toolCallsMeta={toolCallsMeta}
-        onContentChange={setLlmContent}
-        onError={(msg, ms) => addToast(msg, ms)}
-      />
+      {!isInFrame && cards}
 
-      <div style={{ height: '32px' }} />
+      {isInFrame ? <div className="call-gap" /> : <div style={{ height: '32px' }} />}
 
       <OfflineBanner style={{ marginBottom: '8px' }} />
 
@@ -1491,8 +1543,33 @@ function VoiceSession({
 
       {waitingLine}
 
+      {isInFrame && cards}
+
       {blockedHere === 'too_long' ? null : gleanButton}
       {approvalDialog}
+    </>
+  );
+  if (isInFrame) {
+    return (
+      <CallFrame isPlayer corner={textModeButton} above={closingTurn}
+        sound={<PlayedSound audio={audio}>{pulse}</PlayedSound>}>
+        {player}
+      </CallFrame>
+    );
+  }
+  return (
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      minHeight: 'calc(100vh - 120px)',
+      padding: '40px 24px',
+      background: 'radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)',
+      position: 'relative',
+    }}>
+      {textModeButton}
+      {pulse}
+      {player}
     </div>
   );
 }

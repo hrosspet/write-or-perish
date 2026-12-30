@@ -11,7 +11,7 @@ jest.mock('./engine', () => {
 });
 jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('./microphone', () => ({
-  ...jest.requireActual('./microphone'), askForMicrophone: jest.fn(), listenTo: jest.fn(),
+  ...jest.requireActual('./microphone'), listenTo: jest.fn(),
 }));
 jest.mock('./player', () => ({ createPlayer: jest.fn() }));
 jest.mock('./server', () => ({ ...jest.requireActual('./server'), uploadRecording: jest.fn() }));
@@ -25,6 +25,7 @@ jest.mock('./pcm', () => ({
 const CALLS = [
   ...[101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114].map((seed) => [seed, {}]),
   ...[201, 202, 203, 204].map((seed) => [seed, { end: 'leave' }]),
+  ...[401, 402, 403].map((seed) => [seed, { startsWithin: 20000 }]),
   ...[301, 302, 303].map((seed) => [seed, { conversation: true, openaiFails: false, networkFails: false }]),
 ];
 

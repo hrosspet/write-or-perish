@@ -1,6 +1,8 @@
 // What a live call asks of Loore's server (docs/LIVE-CALL.md, "Server").
 
 import api from '../api';
+import { closingOf } from './closing';
+import { RULES } from './engine';
 
 const BASE = process.env.REACT_APP_BACKEND_URL || '';
 
@@ -11,12 +13,63 @@ const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const LASTING = { adapter: 'fetch', fetchOptions: { keepalive: true } };
 const lasting = (body) => (new Blob([JSON.stringify(body)]).size < 60000 ? LASTING : {});
 
-export const startCall = (nodeId) => (
-  api.post('/call/start', nodeId ? { node_id: nodeId } : {}).then((res) => res.data));
+// A secret opens connections for five minutes, and an account gets so many in
+// an hour. Every press on Record is a call, so the next one uses the last
+// one's secret again while it is good.
+// INTRODUCED HEURISTIC: this long, so that a connection can still be opened.
+// Another tab may have signed out and somebody else in: the server is told
+// which call it came with, and gives another account its own.
+export const SECRET_KEPT_MS = 3 * 60 * 1000;
+let kept = null;
+
+const keepSecret = (secret, callId) => {
+  kept = secret ? { ...secret, since: Date.now(), callId } : null;
+  return kept;
+};
+
+export const startCall = async (nodeId) => {
+  const have = kept && Date.now() - kept.since < SECRET_KEPT_MS ? kept : null;
+  const { data } = await api.post('/call/start', {
+    ...(nodeId ? { node_id: nodeId } : {}),
+    ...(have ? { have_secret: true, secret_of: have.callId } : {}),
+  });
+  const given = data.transcription;
+  return { ...data, transcription: given ? keepSecret(given, data.call_id) : have };
+};
+
+// The start of a conversation. What is said until its answer comes is kept
+// (session.js). Rejects with the server's refusal, or without a *response* when
+// there was none. isWanted(): false once nobody waits for it any more.
+export const askToStart = (nodeId, isWanted = () => true) => new Promise((resolve, reject) => {
+  let isLate = false;
+  const timer = setTimeout(() => {
+    isLate = true;
+    reject(new Error('The call did not start in time'));
+  }, RULES.START_WITHIN_MS);
+  startCall(nodeId).catch(async (error) => {
+    if (error && error.response) throw error;
+    await wait(RULES.START_AGAIN_MS);
+    if (isLate || !isWanted()) throw error;
+    return startCall(nodeId);
+  }).then(resolve, reject).finally(() => clearTimeout(timer));
+});
 
 export const freshSecret = (callId) => (
   api.post('/call/secret', { call_id: callId })
-    .then((res) => res.data.transcription || res.data));
+    .then((res) => keepSecret(res.data.transcription || res.data, callId)));
+
+// What the running recording *session* holds from before its chunk *before*
+// was said in *entryId*, which is answered: what comes now belongs under
+// *parentId*.
+export const letGo = ({
+  callId, session, before, entryId, parentId,
+}) => {
+  const send = () => api.post('/call/recording', {
+    call_id: callId, session, before, entry_id: entryId, parent_id: parentId,
+  });
+  return send().catch((error) => (
+    mayPass(error) ? wait(1000).then(send) : null)).catch(() => null);
+};
 
 // Whether trying again may help: no answer, a busy server, a server error.
 // A refusal that names the entry has kept what was said, and stays.
@@ -33,6 +86,10 @@ export const serverText = (error) => {
     || (data && data.message) || null;
 };
 
+// The server's word for a refusal: its *code*, or the 402's *error*.
+const codeOf = (data) => data.code
+  || (typeof data.error === 'string' && !data.error.includes(' ') ? data.error : null);
+
 // INTRODUCED HEURISTIC: the waits between tries of a turn. Without an
 // answer at all (no network) it is tried until the call ends; a server
 // that answers with an error is asked this many times.
@@ -47,6 +104,7 @@ export const refusalOf = (error) => {
     refused: true,
     entryId: data.entry_id || null,
     message: serverText(error),
+    code: codeOf(data),
     // Not now and not later in this call: spending, AI usage, a waiting
     // approval. Too many at once (429) passes, and so does a recording
     // without words (422).
@@ -58,23 +116,27 @@ export const refusalOf = (error) => {
  * Sends one turn until the server has taken or refused it; the same key
  * every time, so a repeated one makes nothing twice.
  *   onTrouble()   a try has failed, another follows
- *   isTaken()     whether its words were given to the call's end instead
- *   isLast()      whether the call is over: no later turn brings its words,
- *                 so it is tried until the server answers
- * Resolves to {entryId, replyId} or {refused: true, entryId, message, ends}.
+ *   isTaken()     whether something else has its words now
+ * Resolves to {entryId, replyId, then}, to Stop also with {closing, aloud,
+ * tools, code} (engine.js, "answered"; closing.js), or {refused: true, entryId, message, code,
+ * ends}.
  */
-export async function sendTurn(turn, {
-  onTrouble = () => {}, isTaken = () => false, isLast = () => false,
-} = {}) {
+export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => false } = {}) {
   let errors = 0;
   for (let i = 0; ; i += 1) {
     try {
       // eslint-disable-next-line no-await-in-loop
       const { data } = await api.post('/call/turn', turn, { ...lasting(turn), timeout: 20000 });
-      return { entryId: data.entry_id, replyId: data.reply_id };
+      return {
+        entryId: data.entry_id,
+        replyId: data.reply_id,
+        then: data.then || null,
+        ...closingOf(data),
+        ...(data.code ? { code: data.code } : {}),
+      };
     } catch (error) {
       if (error && error.response) errors += 1;
-      if (!mayPass(error) || (errors >= SERVER_ERRORS && !isLast())) return refusalOf(error);
+      if (!mayPass(error) || errors >= SERVER_ERRORS) return refusalOf(error);
       if (isTaken()) return { refused: true, message: null, ends: false };
       onTrouble();
       // eslint-disable-next-line no-await-in-loop
@@ -84,8 +146,8 @@ export async function sendTurn(turn, {
   }
 }
 
-export const stopReply = (replyId, heard) => {
-  const body = { reply_id: replyId, heard };
+export const stopReply = (replyId, heard, ended = false) => {
+  const body = { reply_id: replyId, heard, ...(ended ? { ended: true } : {}) };
   const send = () => api.post('/call/stop', body, lasting(body));
   // Tried once more: it stops a model that costs money.
   return send().catch((error) => (
@@ -93,20 +155,28 @@ export const stopReply = (replyId, heard) => {
 };
 
 const endBody = ({
-  callId, key, text, parentId, seconds, recording,
+  callId, key, text, parentId, seconds, recording, unheard, session,
 }) => ({
   call_id: callId,
   key,
   ...(text ? { text } : {}),
   ...(parentId ? { parent_id: parentId } : {}),
   ...(seconds ? { seconds } : {}),
-  // Its words follow with the recording.
+  // Something was said whose words are not known here.
   ...(recording ? { recording: true } : {}),
+  // Maybe something was, and live has no word of it.
+  ...(unheard ? { unheard: true } : {}),
+  // The recording that ran along: it has them.
+  ...(session ? { session } : {}),
 });
 
 export const endCall = (end) => (
   api.post('/call/end', endBody(end), { ...lasting(endBody(end)), timeout: 15000 })
     .then((res) => res.data || {}));
+
+// A recording that holds nothing, when no call can say so.
+export const discardRecording = (session) => (
+  api.delete(`/drafts/streaming/${session}/discard`).catch(() => null));
 
 // The page closes: no answer is waited for.
 export function endCallNow(end) {
@@ -124,7 +194,7 @@ export const uploadRecording = ({
 }) => {
   const form = new FormData();
   form.append('call_id', callId);
-  form.append('audio_file', file, 'entry.wav');
+  form.append('audio_file', file, file.type === 'audio/webm' ? 'entry.webm' : 'entry.wav');
   if (transcribe && !reply) form.append('reply', '0');
   if (transcribe && silent) form.append('silent', '1');
   return api.post(

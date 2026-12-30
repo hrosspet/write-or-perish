@@ -393,6 +393,7 @@ _SSR_CSS = (
     '.loore-ssr .ssr-meta{opacity:.7;font-size:.9em;margin-bottom:2rem}'
     '.loore-ssr article+article{margin-top:2rem;border-top:1px solid '
     'rgba(128,128,128,.35);padding-top:1.5rem}'
+    '.loore-ssr .ssr-unsaid{margin:1rem 0 0 1.25rem;opacity:.75}'
     '.loore-ssr pre{overflow-x:auto}'
     '.loore-ssr img{max-width:100%}</style>'
 )

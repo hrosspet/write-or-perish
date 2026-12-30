@@ -1,16 +1,21 @@
 // One live call: puts the microphone, the transcription, the rules
 // (engine.js), Loore's voice and the server together. No React here;
-// hooks/useCall starts it and shows what it says.
+// hooks/useLiveCall starts it and shows what it says.
+//
+// The Voice page's usual recording runs along (docs/LIVE-CALL.md): the
+// microphone is the recording's, and whatever happens to the call, the
+// recording has what was said since the last answer.
 
-import { createEngine } from './engine';
+import isIOS from '../utils/isIOS';
+import { RULES, createEngine } from './engine';
 import {
-  askForMicrophone, isBlocked, listenTo, microphoneText, whenAllowed,
+  isBlocked, listenTo, microphoneText, whenAllowed,
 } from './microphone';
 import { createPlayer } from './player';
 import { closeSound } from './press';
 import { createRecordings, sendRecording, transcribeRecording } from './recordings';
 import {
-  endCall, endCallNow, fetchSound, followReply, freshSecret, mayPass, refusalOf,
+  discardRecording, endCall, endCallNow, fetchSound, followReply, freshSecret, letGo, mayPass, refusalOf,
   sendTurn, stopReply,
 } from './server';
 import { createTiming } from './timing';
@@ -25,9 +30,14 @@ const TICK_FRAMES = 5; // a tick with every fifth frame: ten a second
 const TICK_MS = 250; // and without frames (no microphone), from a timer
 const MICROPHONE_AGAIN_MS = 3000;
 const SOUND_STARTS_MS = 1000;
+const BEHIND_AGAIN_MS = 500;
 const END_RETRY_MS = [1000, 3000, 8000, 20000];
-// A turn that takes longer than this at the end is said to be not saved yet.
-const NOT_YET_SAVED_MS = 2000;
+// So long the end waits for the recording's last sound to arrive, and for the
+// answered part to be let go of.
+const SAVED_WITHIN_MS = 5000;
+const LET_GO_WITHIN_MS = 2000;
+// And a Stop with nothing unanswered for the answer that it has interrupted.
+const STOPPED_WITHIN_MS = 1000;
 
 export const NO_ANSWER_TEXT = "Loore couldn't answer. What you said is saved. "
   + 'Say something to try again.';
@@ -42,26 +52,44 @@ const randomKey = () => {
 };
 
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const within = (promise, ms) => Promise.race([promise, wait(ms)]);
 
 /**
  *   context     the audio context the person's press has unlocked
- *   stream      the microphone
- *   started     the server's answer to POST /call/start
+ *   recorder    the recording that runs along (useStreamingTranscription's
+ *               *along*); the microphone is its stream
+ *   starting    the promise of the server's answer to POST /call/start. What
+ *               is said until then is kept and goes out with it
+ *   nodeId      the node the first entry comes under, or null
+ *   entry       'glean' when a new thread is started from the Glean card
  *   craftMode() whether timings are shown in the console
  *   onView(view)  what the page shows (engine.view), when it has changed
- *   onOver({reason, message, node, unsaved, trying})  the call has ended.
- *               *unsaved*: words that are not saved ('' when only their
- *               sound is known), else null; *trying*: it is tried again,
- *               and onOver says when it worked
+ *   onOver(how) the call is over. how.reason:
+ *               answered {replyId, entryId}   the answer to Stop, to be
+ *                   followed as the one after a recording; with *closing* it
+ *                   is Loore's closing turn (engine.js)
+ *               refused {message, code, entryId}   there is none
+ *               recording {why, gaveWay}   the recording goes on alone;
+ *                   *finalize*: Stop was pressed, and it has the words
+ *               stopped, quiet, close   nothing is unanswered
+ *               and node, the newest one of this call or null
+ *   onLeft()    something said is only in the recording (the call was
+ *               refused or closed in the middle of it): it can be offered
  */
 export function createSession({
-  context, stream, started, nodeId = null, craftMode = () => false, onView, onOver,
+  context, recorder, starting, nodeId = null, entry = null, craftMode = () => false,
+  onView, onOver, onLeft = () => {},
 }) {
-  const callId = started.call_id;
+  const recording = recorder.session();
+  let callId = null;
   const callKey = `${randomKey()}-`;
   const wave = createWave();
   const recordings = createRecordings();
   const detector = createVoiceDetector();
+  // A browser can't say where its sound comes out. On an iPhone or iPad it is
+  // most likely the loudspeaker, which leaks from the first sentence on; with a
+  // headset that is soon forgotten. On a computer nothing came back.
+  detector.leaks(isIOS);
   const gate = createGate();
   const meter = createLevelMeter();
   const toneOf = createToneMeter();
@@ -76,17 +104,19 @@ export function createSession({
   let frames = 0;
   let isDrawn = false; // the person's voice, on the line
   let shown = '';
-  let wakeLock = null;
   const following = {};
-  // The turns the server has not answered yet: what comes of each. And those
-  // of which a try has failed.
-  const turnsOnTheWay = new Map();
-  const inTrouble = new Set();
-  let recordingsWaitedFor = 0; // that hold words nothing else has
-  // The segments whose words went with the call's end, not with a turn.
-  let endTook = [];
   // Which segments an entry's recording in the thread already has.
   const attached = {};
+  // Whether an entry's own recording is saved: {entryId: promise}.
+  const saved = {};
+  // Where the running recording is cut: the number of the chunk that began in
+  // the pause after which the last turn was sent. All that is said later may
+  // not be in its entry. And the cuts the server was told of, or not yet.
+  let sinceTurn = Promise.resolve(0);
+  let lettingGo = Promise.resolve();
+  let finalKey = null; // of the turn that Stop sent
+  let hasTools = true; // whether Loore has any in the closing turn (closing.js)
+  let interrupting = Promise.resolve(); // the server learns where Loore was
 
   const queue = [];
   let working = false;
@@ -106,15 +136,51 @@ export function createSession({
     clock: () => Date.now(),
     position: () => player.position(),
     keyPrefix: callKey,
-    parentId: started.parent_id ?? nodeId,
+    parentId: nodeId,
   });
 
+  const goOnAlone = (why, atOnce = false) => dispatch({ type: 'plain', why, atOnce });
+
+  // Whether the engine was told that there is no transcription (yet).
+  let isOffline = false;
+  const start = starting.then((started) => {
+    callId = started.call_id;
+    // From now on it is a connection like any other that is not there.
+    if (isOffline && !over) dispatch({ type: 'offline' });
+    return started;
+  });
+  // Without an answer the connection was too slow, or gone.
+  start.catch((error) => goOnAlone(error && error.response ? 'refused' : 'slow', true));
+
+  // Without a secret there is no live transcription, now or in a minute.
+  const isRefused = (error) => !mayPass(error)
+    || (error.response && error.response.status === 429);
+  let isFirst = true;
+  const getSecret = async () => {
+    const started = await start;
+    if (isFirst && started.transcription) {
+      isFirst = false;
+      return started.transcription;
+    }
+    return freshSecret(callId).catch((error) => {
+      if (isRefused(error)) goOnAlone('lost');
+      throw error;
+    });
+  };
+
   const transcriber = createTranscriber({
-    secret: started.transcription,
-    getSecret: () => freshSecret(callId),
+    ready: start,
+    getSecret,
     onWords: (words) => dispatch({ type: 'words', ...words }),
-    onOffline: () => dispatch({ type: 'offline' }),
-    onOnline: () => dispatch({ type: 'online' }),
+    onOffline: () => {
+      isOffline = true;
+      dispatch({ type: 'offline' });
+    },
+    onOnline: () => {
+      if (!isOffline) return;
+      isOffline = false;
+      dispatch({ type: 'online' });
+    },
   });
 
   // Events that come while commands are carried out wait their turn.
@@ -127,7 +193,7 @@ export function createSession({
     } finally {
       working = false;
     }
-    if (engine.view().state === 'ending') closeMicrophone();
+    if (engine.view().state === 'ending') stopHearing();
     show();
   }
 
@@ -142,63 +208,65 @@ export function createSession({
   // ── The turn ───────────────────────────────────────────────────────────
 
   async function takeTurn(command) {
-    const { key, pausedAt } = command;
+    const { key, pausedAt, final } = command;
+    if (final) finalKey = key;
     timing.start(key, pausedAt);
-    const turn = {
+    // Taken now: the call may end meanwhile and let go of the sound.
+    const sound = command.missing ? recordings.soundOf(command.segments) : null;
+    const seconds = transcriber.takeSeconds();
+    try { await start; } catch (error) { return; } // the recording goes on
+    // Loore's closing turn reads how far its last answer was heard. Words are
+    // sent at once: the page may close.
+    if (final && !command.text) await within(interrupting, STOPPED_WITHIN_MS);
+    let answer = await sendTurn({
       call_id: callId,
       key,
       text: command.text,
       parent_id: command.parentId,
-      seconds: transcriber.takeSeconds(),
+      seconds,
+      session: recording,
       ...(command.replaces ? { replaces: command.replaces } : {}),
       ...(command.silent ? { silent: true } : {}),
       ...(command.missing ? { recording: true } : {}),
-    };
-    let answered;
-    turnsOnTheWay.set(key, new Promise((resolve) => { answered = resolve; }));
-    // Taken now: the call may end meanwhile and let go of the sound.
-    const file = command.missing ? recordings.fileOf(command.segments) : null;
-    let answer = await sendTurn(turn, {
-      onTrouble: () => {
-        inTrouble.add(key);
-        dispatch({ type: 'trouble', key });
-      },
-      isTaken: () => command.segments.some((n) => endTook.includes(n)),
-      isLast: () => over,
+      ...(entry && !command.parentId ? { entry } : {}),
+      ...(final ? { final: true } : {}),
+      ...(command.promised ? { promised: true } : {}),
+      ...(command.after ? { after: command.after } : {}),
+    }, {
+      onTrouble: () => dispatch({ type: 'trouble', key }),
+      // Its words went with Stop's turn, or are the recording's now.
+      isTaken: () => over || (finalKey !== null && finalKey !== key),
     });
     if (command.missing && !answer.refused) {
-      inTrouble.delete(key);
       dispatch({ type: 'taken', key });
-      answer = await fromRecording(command, answer, file);
+      answer = await fromRecording(command, answer, sound);
     }
-    turnsOnTheWay.delete(key);
-    inTrouble.delete(key);
-    answered(answer);
     if (answer.refused) {
       dispatch({
         type: 'refused',
         key,
         entryId: answer.entryId,
         ends: answer.ends,
+        code: answer.code,
         message: answer.message || (answer.ends ? null : NOT_SENT_TEXT),
       });
       return;
     }
     timing.answered(key, answer.replyId);
+    if (answer.tools === false) hasTools = false;
     dispatch({ type: 'answered', key, ...answer });
   }
 
   // The transcription broke down: the words come from the recording.
-  async function fromRecording(command, { entryId }, file) {
-    recordingsWaitedFor += 1;
+  async function fromRecording(command, { entryId }, sound) {
     const heard = await transcribeRecording({
-      callId, entryId, file, silent: command.silent,
-    }, { wantsReply: () => !over });
-    recordingsWaitedFor -= 1;
+      callId, entryId, sound, silent: command.silent,
+    }, { wantsReply: () => !over, isSlow: isBehind() });
     if (heard.text) attached[entryId] = String(command.segments);
-    // After the end of the call there is no reply to wait for.
-    if (heard.replyId || (over && heard.text)) {
-      return { entryId, replyId: heard.replyId || null, text: heard.text };
+    if (heard.replyId) {
+      return {
+        entryId, replyId: heard.replyId, text: heard.text, then: heard.then,
+      };
     }
     // The entry and its recording are saved; the call goes on.
     return {
@@ -207,18 +275,53 @@ export function createSession({
     };
   }
 
+  // An entry's own recording is not needed before the live sound is through:
+  // on a slow line it would hold up the words.
+  const isBehind = () => !over && transcriber.behind() > RULES.BEHIND_MS;
+  const isThrough = async () => {
+    const isSlow = isBehind();
+    while (isBehind()) await wait(BEHIND_AGAIN_MS); // eslint-disable-line no-await-in-loop
+    return isSlow;
+  };
+
   const keepRecording = ({ entryId, segments }) => {
-    if (attached[entryId] !== String(segments)) {
-      sendRecording({ callId, entryId, file: recordings.fileOf(segments) });
-    }
+    saved[entryId] = attached[entryId] === String(segments) ? Promise.resolve(true)
+      : sendRecording({ callId, entryId, sound: recordings.soundOf(segments) }, { isThrough });
     recordings.forget(segments);
   };
 
-  const onReply = (event) => {
+  // An entry was answered, and what comes now is the next one's. Once its
+  // own recording is saved, the running one holds nothing of it any more.
+  // At an end with nothing unanswered the server drops all of it (/end).
+  let nothingLeft = false;
+  let held = null; // the newest answered part that it still has
+  const passed = ({ entryId, parentId, clean }) => {
+    const cut = clean ? recorder.next() : sinceTurn;
+    let asking = null;
+    const part = {
+      letGo: () => {
+        asking = asking || cut.then((before) => letGo({
+          callId, session: recording, before, entryId, parentId,
+        })).finally(() => { asking = null; });
+        return asking;
+      },
+    };
+    held = part;
+    lettingGo = Promise.all([saved[entryId], lettingGo]).then(async ([isSaved]) => {
+      if (!isSaved || nothingLeft) return;
+      if (await part.letGo() && held === part) held = null;
+    });
+  };
+
+  const onReply = ({ at_stop: atStop, until_stop: untilStop, ...event }) => {
     if (event.type === 'text') timing.mark('firstText', event.replyId);
     if (event.type === 'part') timing.mark('firstPart', event.replyId);
-    dispatch(event.type === 'failed'
-      ? { ...event, error: event.error || NO_ANSWER_TEXT } : event);
+    dispatch({
+      ...event,
+      ...(event.type === 'failed' ? { error: event.error || NO_ANSWER_TEXT } : {}),
+      ...(atStop ? { atStop } : {}),
+      ...(untilStop ? { untilStop } : {}),
+    });
   };
 
   const stopFollowing = (replyId) => {
@@ -238,7 +341,10 @@ export function createSession({
         segment = command.segment + 1;
         transcriber.commit(command.segment);
         break;
-      case 'turn': takeTurn(command); break;
+      case 'turn':
+        if (!command.final) sinceTurn = recorder.next();
+        takeTurn(command);
+        break;
       case 'follow': following[command.replyId] = followReply(command.replyId, onReply); break;
       case 'unfollow': stopFollowing(command.replyId); break;
       case 'load': player.load(command); break;
@@ -247,11 +353,16 @@ export function createSession({
       case 'hold': player.hold(); break;
       case 'louder': player.louder(); break;
       case 'silence': player.silence(); break;
-      case 'stop': stopReply(command.replyId, command.heard); break;
+      case 'stop':
+        interrupting = stopReply(command.replyId, command.heard, command.ended);
+        break;
+      case 'deaf': stopHearing(); break;
       case 'recording': keepRecording(command); break;
+      case 'passed': passed(command); break;
       case 'lessSensitive': detector.lessSensitive(); break;
-      case 'asSensitive': detector.asSensitive(); break;
+      // asSensitive: the detector forgets the leak by itself.
       case 'finish': finish(command); break;
+      case 'over': handOver(command); break;
       default:
     }
   }
@@ -291,9 +402,18 @@ export function createSession({
   function tick() {
     if (over) return;
     transcriber.tick();
-    dispatch({ type: 'tick', dip: detector.dip });
+    const behind = Math.round(transcriber.behind());
+    dispatch({ type: 'tick', dip: detector.dip, ...(behind ? { behind } : {}) });
   }
   const ticking = setInterval(tick, TICK_MS);
+
+  // Stop: the recording ends with the listening.
+  let stopped = Promise.resolve();
+  function stopHearing() {
+    if (deaf) return;
+    closeMicrophone();
+    stopped = Promise.resolve(recorder.stop());
+  }
 
   const quietMicrophone = () => {
     drawVoice(false);
@@ -301,9 +421,18 @@ export function createSession({
     gate.reset();
   };
 
-  const letGo = (from) => from.getTracks().forEach((track) => track.stop());
+  let microphoneIsGone = false;
+  const loseMicrophone = (data = {}) => {
+    microphoneIsGone = true;
+    quietMicrophone();
+    dispatch({ type: 'microphone', ok: false, ...data });
+  };
+  const haveMicrophone = () => {
+    microphoneIsGone = false;
+    dispatch({ type: 'microphone', ok: true });
+  };
 
-  // From the press on End nothing more is heard; the last words may still
+  // From the press on Stop nothing more is heard; the last words may still
   // be on their way.
   function closeMicrophone() {
     if (deaf) return;
@@ -311,74 +440,61 @@ export function createSession({
     clearTimeout(microphoneTimer);
     stopWaiting();
     if (microphone) microphone.close();
-    letGo(stream);
   }
 
-  const openMicrophone = async (from) => {
-    if (deaf) { letGo(from); return; }
-    let opened;
-    try {
-      opened = await listenTo(context, from, {
-        onFrame,
-        onLost: (reason) => {
-          if (over || deaf) return;
-          quietMicrophone();
-          dispatch({ type: 'microphone', ok: false });
-          if (reason === 'ended') openAgain();
-        },
-        onBack: () => dispatch({ type: 'microphone', ok: true }),
-      });
-    } catch (error) {
-      letGo(from);
-      throw error;
-    }
+  const openMicrophone = async (stream) => {
+    if (deaf) return;
+    const opened = await listenTo(context, stream, {
+      onFrame,
+      onLost: (reason) => {
+        if (over || deaf) return;
+        loseMicrophone();
+        if (isHidden()) goOnAlone('hidden', true);
+        else if (reason === 'ended') openAgain();
+      },
+      onBack: () => openAgain(),
+    });
     if (deaf) { opened.close(); return; }
     if (microphone) microphone.close();
     microphone = opened;
-    microphone.mute(muted);
   };
 
-  // The headset was unplugged, or the browser took the microphone away:
-  // the one there is now is asked for until there is one. A browser that
-  // refuses it is not asked every few seconds: the page says what to do.
+  // The headset was unplugged, or the browser took the microphone away: the
+  // recording asks for the one there is now until there is one, and goes on
+  // with it. A browser that refuses it is not asked every few seconds: the
+  // page says what to do.
   let blocked = false;
   let stopWaiting = () => {};
   function openAgain() {
     clearTimeout(microphoneTimer);
     stopWaiting();
     if (deaf) return;
-    askForMicrophone().then(openMicrophone).then(() => {
+    recorder.again().then(openMicrophone).then(() => {
       blocked = false;
-      if (!deaf) dispatch({ type: 'microphone', ok: true });
+      if (!deaf) haveMicrophone();
     }).catch((error) => {
       if (deaf) return;
       blocked = isBlocked(error);
       if (blocked) {
         stopWaiting = whenAllowed(openAgain);
-        dispatch({
-          type: 'microphone', ok: false, blocked: microphoneText(error, 'press Try again'),
-        });
+        loseMicrophone({ blocked: microphoneText(error, 'press Try again') });
       } else {
-        dispatch({ type: 'microphone', ok: false });
+        loseMicrophone();
         microphoneTimer = setTimeout(openAgain, MICROPHONE_AGAIN_MS);
       }
     });
   }
 
-  // ── The screen, and the browser's own interruptions ────────────────────
+  // ── The browser's own interruptions ────────────────────────────────────
 
-  const keepAwake = async () => {
-    try {
-      if (!over && navigator.wakeLock && document.visibilityState === 'visible') {
-        wakeLock = await navigator.wakeLock.request('screen');
-        if (over) wakeLock.release();
-      }
-    } catch (e) { /* the browser doesn't let it; the call goes on */ }
-  };
-
-  const onVisible = () => {
-    if (document.visibilityState !== 'visible') return;
-    keepAwake();
+  // Nothing is heard in the background any more (a locked phone): what a
+  // page can still do there, the usual recording does.
+  const isHidden = () => document.visibilityState === 'hidden';
+  const onVisibility = () => {
+    if (isHidden()) {
+      if (microphoneIsGone || soundGone) goOnAlone('hidden', true);
+      return;
+    }
     if (context.state !== 'running') context.resume().catch(() => {});
     // A page in the background is refused it, too.
     if (blocked) openAgain();
@@ -391,13 +507,14 @@ export function createSession({
   const onSoundState = () => {
     if (over) return;
     if (context.state === 'running') {
-      if (soundGone) dispatch({ type: 'microphone', ok: true });
+      if (soundGone && !microphoneIsGone) dispatch({ type: 'microphone', ok: true });
       soundGone = false;
     } else if (context.state !== 'closed') {
       soundGone = true;
       quietMicrophone();
       dispatch({ type: 'microphone', ok: false });
-      context.resume().catch(() => {});
+      if (isHidden()) goOnAlone('hidden', true);
+      else context.resume().catch(() => {});
     }
   };
 
@@ -406,122 +523,98 @@ export function createSession({
   const close = () => {
     clearInterval(ticking);
     clearTimeout(soundTimer);
-    document.removeEventListener('visibilitychange', onVisible);
+    document.removeEventListener('visibilitychange', onVisibility);
     context.removeEventListener('statechange', onSoundState);
     closeMicrophone();
     transcriber.close();
     Object.keys(following).forEach(stopFollowing);
-    if (wakeLock) wakeLock.release().catch(() => {});
     player.close();
     // After the voice has faded out.
     setTimeout(() => closeSound(context), 200);
   };
 
-  let closing = false; // the page goes away: nothing can be waited for
-  let unsent = null; // what a closing page still sends after the call's end
-
-  // Words that only this page has, or only a recording: closing the page now
-  // would lose them, or most of them. The browser then asks the person.
-  const holdsWords = () => unsent !== null || inTrouble.size > 0 || recordingsWaitedFor > 0
-    || engine.hasUnheard();
-  function askToStay(event) {
-    if (!holdsWords()) return;
-    event.preventDefault();
-    event.returnValue = '';
-  }
-
-  const stopListening = () => {
-    window.removeEventListener('pagehide', pageCloses);
-    window.removeEventListener('beforeunload', askToStay);
-  };
-
-  function pageCloses() {
-    closing = true;
-    if (unsent) endCallNow(unsent());
-    dispatch({ type: 'leave' });
-  }
-
-  // The last turn may still be on its way. What was said after it belongs
-  // under its entry, so its answer is waited for, however long it takes.
-  async function lastTurn(command, end, say) {
-    const turn = turnsOnTheWay.get(command.after);
-    if (!turn) return;
-    const { unsaved } = command;
-    unsent = () => (inTrouble.has(command.after)
-      ? { ...end, text: unsaved, parentId: command.parentId, recording: false } : end);
-    const notYet = setTimeout(
-      () => say({ unsaved: unsaved || '', trying: true }), NOT_YET_SAVED_MS);
-    const { entryId } = await turn;
-    clearTimeout(notYet);
-    if (entryId) end.parentId = entryId;
-    else if (unsaved) Object.assign(end, { text: unsaved, parentId: command.parentId });
+  // Stop was answered, or the recording goes on without the call.
+  async function handOver({ type, ...how }) {
+    over = true;
+    const { node } = engine.view();
+    close();
+    if (how.reason === 'leave') return;
+    // The recording finds only what was not answered. The own recording of the
+    // last answered entry may still be on its way (it is sent on): its words
+    // are in the thread, and would be there twice. Not from a page that is
+    // hidden: it may never send it.
+    const isAlone = how.reason === 'recording' && how.why !== 'hidden';
+    const last = held && isAlone ? held.letGo() : lettingGo;
+    if (how.why === 'finalize') {
+      await within(Promise.all([stopped, last]), LET_GO_WITHIN_MS);
+    }
+    onOver({ ...how, node, ...(hasTools ? {} : { tools: false }) });
   }
 
   async function finish(command) {
     over = true;
-    const file = command.segments.length ? recordings.fileOf(command.segments) : null;
-    const recording = command.missing && !!file && !closing;
-    const end = {
+    const { reason, message, code } = command;
+    const holdsWords = !!command.text || command.missing || command.unheard;
+    const end = () => ({
       callId,
       key: `${callKey}end`,
       text: command.text,
       parentId: command.parentId,
       seconds: transcriber.takeSeconds(),
-      recording,
-    };
+      recording: command.missing,
+      unheard: command.unheard,
+      session: recording,
+    });
+    const { node } = engine.view();
     close();
-    if (closing) {
-      endTook = command.segments;
-      endCallNow(end);
-      stopListening();
+    if (reason === 'leave') {
+      if (callId) endCallNow(end());
       return;
     }
-    const say = (more) => onOver({
-      reason: command.reason, message: command.message, node: engine.view().node,
-      unsaved: null, trying: false, ...more,
+    nothingLeft = !holdsWords;
+    const last = end();
+    // The last sound of it goes out first: onOver ends the recording.
+    if (holdsWords) await within(stopped.then(() => recorder.saved()), SAVED_WITHIN_MS);
+    onOver({
+      reason, message, code, node,
     });
-    await lastTurn(command, end, say);
-    const worthIt = !!end.text || recording;
-    unsent = worthIt ? () => end : null;
-    let entryId = null;
-    let unsaved = null;
-    for (let i = 0; ; i += 1) {
+    if (await isEnded(last) || holdsWords) return;
+    // No call to end: what was recorded holds no word.
+    discardRecording(recording);
+  }
+
+  async function isEnded(end) {
+    try { await start; } catch (error) { return false; }
+    const last = { ...end, callId };
+    for (let i = 0; i <= END_RETRY_MS.length; i += 1) {
       try {
-        entryId = (await endCall(end)).entry_id || null; // eslint-disable-line no-await-in-loop
-        unsaved = null;
-        break;
+        const answer = await endCall(last); // eslint-disable-line no-await-in-loop
+        if (answer.recording) onLeft();
+        return true;
       } catch (error) {
-        // Nothing to save: the end itself is not worth waiting for.
-        if (!worthIt) break;
-        unsaved = end.text || '';
-        if (!mayPass(error)) break;
-        // Said meanwhile, so that the words can be seen; tried on as long
-        // as the page is open.
-        say({ unsaved, trying: true });
+        if (!mayPass(error)) return false;
         await wait(END_RETRY_MS[Math.min(i, END_RETRY_MS.length - 1)]); // eslint-disable-line no-await-in-loop
       }
     }
-    unsent = null;
-    say({ node: entryId || engine.view().node, unsaved });
-    if (entryId && file) {
-      const kept = { callId, entryId, file };
-      if (recording) {
-        recordingsWaitedFor += 1;
-        await transcribeRecording(kept, { wantsReply: () => false });
-        recordingsWaitedFor -= 1;
-      } else sendRecording(kept);
-    }
-    stopListening();
+    return false;
   }
 
   return {
     wave,
     async open() {
       context.addEventListener('statechange', onSoundState);
-      document.addEventListener('visibilitychange', onVisible);
-      window.addEventListener('beforeunload', askToStay);
-      keepAwake();
-      await openMicrophone(stream);
+      document.addEventListener('visibilitychange', onVisibility);
+      try {
+        await openMicrophone(recorder.stream());
+      } catch (error) {
+        goOnAlone('refused', true);
+        return;
+      }
+      // The server has not answered yet: what is said is kept until then.
+      if (callId === null && !over) {
+        isOffline = true;
+        dispatch({ type: 'offline', starting: true });
+      }
       // Not started by the press, or interrupted before anybody listened
       // for it: no event comes of that, and nothing would be heard.
       soundTimer = setTimeout(() => {
@@ -532,21 +625,14 @@ export function createSession({
     // The person has allowed the microphone.
     askAgain: openAgain,
     mute(on) {
+      recorder.mute(on);
       if (over || muted === on) return;
       muted = on;
-      if (microphone) microphone.mute(on);
       quietMicrophone();
       dispatch({ type: on ? 'mute' : 'unmute' });
     },
-    end() { dispatch({ type: 'end', reason: 'person' }); },
-    // *now*: the page itself closes. Otherwise another page of Loore opens,
-    // and the last words are waited for as at the end.
-    leave({ now = false } = {}) {
-      if (now) pageCloses();
-      else {
-        window.addEventListener('pagehide', pageCloses);
-        dispatch({ type: 'end', reason: 'leave' });
-      }
-    },
+    stop() { dispatch({ type: 'stop' }); },
+    // The page closes, or another page of Loore opens.
+    leave() { dispatch({ type: 'leave' }); },
   };
 }

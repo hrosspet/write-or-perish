@@ -395,16 +395,24 @@ def thread_node_ids(node):
     return ids
 
 
-def waiting_in_thread(user_id, node):
+def waiting_in_thread(user_id, node, going_on=False):
     """How many of the user's calls wait in *node*'s thread
     (thread_node_ids), counting only calls whose reply still stands, as
     GET /api/tool-approvals lists them. A call whose artifact changed
-    since (stale) still waits until it is rejected. 0 for no node."""
+    since (stale) still waits until it is rejected. 0 for no node.
+
+    *going_on*: asked for a conversation or a recording that has started
+    already. What the closing turn of the conversation before it has
+    proposed meanwhile (utils/live_call_closing) waits until this one is
+    over: its own start would have been refused for anything older."""
+    from backend.utils.live_call_closing import closing_mark
     if node is None:
         return 0
     count = 0
     for draft in pending_drafts(user_id, thread_node_ids(node)):
-        if reply_alive(db.session.get(Node, draft.parent_id)):
+        reply = db.session.get(Node, draft.parent_id)
+        if reply_alive(reply) and not (
+                going_on and closing_mark(reply) is not None):
             count += 1
     return count
 
@@ -557,6 +565,11 @@ def decide(draft, user_id, approve):
         result["approval"] = outcome
     result["decided_at"] = datetime.utcnow().isoformat() + "Z"
     if node is not None:
+        from backend.utils.live_call_closing import closing_mark
+        if closing_mark(node) is not None:
+            # Its tools may still be running, and write the same record.
+            from backend.utils.node_deletion import lock_node
+            node = lock_node(node.id) or node
         _record_outcome(node, draft.id, result)
     db.session.delete(draft)
     return outcome, result

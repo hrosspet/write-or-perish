@@ -4,6 +4,8 @@ import { useLongRecordingWarning } from './useLongRecordingWarning';
 import { useAsyncTaskPolling } from './useAsyncTaskPolling';
 import { useLlmTaskWarnings } from './useLlmTaskWarnings';
 import { useTTSStreamSSE } from './useSSE';
+import { useLiveCall } from './useLiveCall';
+import { createClosing } from '../call/closing';
 import { useAudio } from '../contexts/AudioContext';
 import { useMediaSession } from './useMediaSession';
 import { useOnlineStatus } from './useOnlineStatus';
@@ -54,6 +56,14 @@ const TTS_SSE_CATCH_UP_MS = 3000;
 // for the first time, or a slow network, takes this long. Not measured.
 const ANNOUNCEMENT_WAIT_MS = 5000;
 
+// INTRODUCED CONSTANT: Record stands where Stop was, and is there again at once.
+// The second tap of a double tap on Stop comes within this time of the first.
+const RECORD_AFTER_STOP_MS = 600;
+
+// Said when a live conversation ended by itself (docs/LIVE-CALL.md).
+export const NOBODY_SPOKE_TEXT = 'Loore stopped listening because nobody had '
+  + 'spoken for three minutes.';
+
 // A refused turn's sentence, now (#651; see sayTurnRefusal in the hook):
 // the error sound first only for the thread's length, as #648 built it.
 const sayRefusalNow = (code) => soundThenSay(REFUSAL_SENTENCES[code],
@@ -98,8 +108,13 @@ function chapterTitleFromContent(content) {
  * @param {number|null} options.initialParentId - Resume in ready phase with thread parent pre-set
  * @param {string|null} [options.entry] - 'glean' when the session was opened from the Glean card (#435): the thread the first recording starts is marked as a Glean thread
  * @param {Function} [options.onApprovalPending] - Called when the server refused a Voice turn because a change the AI proposed in the thread waits for the user's approval: no recording started
+ * @param {boolean} [options.live] - Every recording is a live conversation (LIVE_CALL_V1, docs/LIVE-CALL.md): Loore answers in the pauses, and Stop is answered as it always was. Where it can't be, the recording is today's
+ * @param {boolean} [options.craftMode] - Its timings are shown in the console
+ * @param {Function} [options.onLiveNode] - Called with the thread's newest node during a live conversation
+ * @param {Function} [options.onLiveOver] - Called with { reason, node } when it ended without an answer to wait for
+ * @param {Function} [options.onInterruptedLeft] - Called when something said is only in an interrupted recording, which can be offered now
  */
-export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete, onLLMFailed = null, initialLlmNodeId = null, initialParentId = null, model = null, aiUsage = 'none', onAiUsageRefused = null, onEntrySaved = null, onCancelled = null, entry = null, onApprovalPending = null }) {
+export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete, onLLMFailed = null, initialLlmNodeId = null, initialParentId = null, model = null, aiUsage = 'none', onAiUsageRefused = null, onEntrySaved = null, onCancelled = null, entry = null, onApprovalPending = null, live = false, craftMode = false, onLiveNode = null, onLiveOver = null, onInterruptedLeft = null }) {
   const audio = useAudio();
   const isOnline = useOnlineStatus();
   const [phase, setPhase] = useState(initialLlmNodeId ? 'processing' : 'ready');
@@ -117,8 +132,29 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   const initialResumeRef = useRef(initialLlmNodeId != null);
   const { addToast } = useToast();
 
+  // Loore's closing turn after a live conversation (call/closing.js): the page
+  // is ready again meanwhile, and *closing* is what it shows of the turn. Its
+  // node is polled and spoken by what follows a reply here, without the waiting.
+  const closingRef = useRef(null);
+  const [closing, setClosing] = useState(null);
+  const tellClosing = useCallback((event) => {
+    if (!closingRef.current) return;
+    closingRef.current.handle(event);
+    setClosing(closingRef.current.view());
+  }, []);
+  const leaveClosing = () => {
+    tellClosing({ type: 'record' });
+    closingRef.current = null;
+    setClosing(null);
+  };
+  const isPlayed = () => !closingRef.current || closingRef.current.view().plays;
+  const noRecordUntilRef = useRef(0);
+  const handleContinueRef = useRef(null);
+
   // Keep URL params in sync so a page refresh resumes correctly
   useEffect(() => {
+    // A reload doesn't wait for a closing turn: it goes on under it.
+    if (llmNodeId && closingRef.current) return;
     const url = new URL(window.location);
     if (llmNodeId) {
       url.searchParams.set('resume', String(llmNodeId));
@@ -176,6 +212,13 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   const ttsAttemptAtRef = useRef(null);
   const sseDeliveredForNodeRef = useRef(null);
   const restDeliveredForNodeRef = useRef(null);
+  // The reply that Continue or Cancel left. The press can come between a
+  // drawing of the page and its effects, which then still know that reply:
+  // they asked for its speech again, and it was played from its beginning
+  // over the new recording.
+  const leftNodeRef = useRef(null);
+  const llmNodeIdRef = useRef(null);
+  llmNodeIdRef.current = llmNodeId;
   // Bumped by the recovery watchdog to re-run the TTS-trigger effect after
   // it re-arms ttsTriggeredForNodeRef (llm-status polling has already
   // stopped on 'completed', so no other dep will change).
@@ -527,6 +570,21 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     },
     onComplete: async (data) => {
       const turn = turnRef.current;
+      if (data.closing) {
+        // First, because it holds Glean back until the conversation is over.
+        if (onEntrySavedRef.current) {
+          onEntrySavedRef.current(data.warning ? {
+            noText: (data.content || '').trimStart().startsWith('*Note:'), warning: true,
+          } : undefined);
+        }
+        closeConversation({
+          replyId: data.llmNodeId, placeId: data.userNodeId || threadParentIdRef.current, aloud: data.aloud,
+          tools: data.tools,
+        });
+        // Something was kept without its words.
+        if (data.warning) addToast(data.warning, 8000);
+        return;
+      }
       // This turn's message node is not known yet: a cancel must not
       // anchor on the previous turn's.
       lastUserNodeIdRef.current = null;
@@ -536,7 +594,10 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // so it can't play if new TTS chunks fail to arrive.
       audio.stop();
       const finalTranscript = data.content || transcriptRef.current;
-      if (!finalTranscript.trim()) {
+      // (After a live conversation there may be an answer without new words,
+      // or an entry that got none.)
+      const isSaved = !!finalTranscript.trim() || !!data.userNodeId;
+      if (!isSaved && !data.llmNodeId && !data.warning) {
         setPhase('ready');
         return;
       }
@@ -549,7 +610,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       if (data.warning) {
         // #513: a recording with no transcribed text is saved as a failure
         // note only (the server's "*Note: ..." line); Glean has nothing to read.
-        if (onEntrySavedRef.current) {
+        // (After a live conversation there may be no entry: no sound came, or
+        // a change that Loore has promised is refused.)
+        if (isSaved && onEntrySavedRef.current) {
           onEntrySavedRef.current({
             noText: finalTranscript.trimStart().startsWith('*Note:'),
             warning: true,
@@ -670,11 +733,27 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     },
   });
 
+  // A recording that is a live conversation (docs/LIVE-CALL.md).
+  const liveHandlersRef = useRef({});
+  const liveCall = useLiveCall({
+    recorder: streaming.along,
+    craftMode,
+    onNode: (node) => liveHandlersRef.current.onNode(node),
+    onOver: (how) => liveHandlersRef.current.onOver(how),
+    onLeft: () => { if (onInterruptedLeft) onInterruptedLeft(); },
+    onGone: () => liveHandlersRef.current.onGone(),
+  });
+  const isLive = liveCall.phase !== null;
+  const { reset: resetLiveCall } = liveCall;
+  useEffect(() => {
+    if (phase !== 'recording') resetLiveCall();
+  }, [phase, resetLiveCall]);
+
   // #320 / #243: the same 59-minute chime + toast text mode has. Voice
   // mode had no warning at all, so a long voice turn walked into the
   // ~60-minute cliff silently. Armed in each record-press gesture below.
   const { armAlertContext } = useLongRecordingWarning(
-    streaming.duration || 0, phase === 'recording');
+    streaming.duration || 0, phase === 'recording' && !isLive);
   // Called in the record-press gesture, after startSilentAudio(): on iOS
   // the chime reuses the silent-audio context that gesture just started
   // instead of opening a second one next to the live mic; elsewhere the
@@ -689,8 +768,32 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // is disabled when llmNodeId is cleared on cancel/continue)
   const { data: llmData, status: llmStatus, error: llmError } = useAsyncTaskPolling(
     llmNodeId ? `/nodes/${llmNodeId}/llm-status` : null,
-    { enabled: !!llmNodeId, interval: 1500 }
+    {
+      enabled: !!llmNodeId,
+      interval: 1500,
+      // Loore had nothing to say, and its node went away.
+      onGone: closing ? () => endClosing({ type: 'gone' }) : null,
+    }
   );
+  // Before the effects below, which ask it.
+  useEffect(() => {
+    if (!closingRef.current || !llmNodeId) return;
+    if (llmData && llmData.node_id === llmNodeId) {
+      if (llmStatus === 'failed') return; // below
+      tellClosing({
+        type: 'status',
+        status: llmStatus,
+        content: llmData.content || null,
+        aloud: llmData.aloud,
+        meta: llmData.tool_calls_meta || null,
+      });
+      // It has no words after all: no speech is waited for.
+      if (!closingRef.current.view().plays) {
+        setTtsGenerating(false);
+        latestAudioRef.current.setGeneratingTTS(false);
+      }
+    } else if (llmError) tellClosing({ type: 'lost' });
+  }, [llmNodeId, llmData, llmStatus, llmError, tellClosing]);
   // Node whose failure was already handled: the effect below re-runs on
   // unrelated dep changes while the status stays 'failed'.
   const failureToastedForNodeRef = useRef(null);
@@ -708,6 +811,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     enabled: ttsGenerating,
     reconnectOnReturn: true,
     onChunkReady: async (data) => {
+      const turn = turnRef.current;
       console.log('[VoiceSession] TTS chunk ready:', { audio_url: data.audio_url, chunk_index: data.chunk_index, firstChunk: firstChunkRef.current });
       // #242: this node's audio already landed whole via REST recovery —
       // a late-waking SSE stream must not append it again. (Same-URL
@@ -739,6 +843,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
           [data.duration],
           { onPlaying: voiceTiming.markPlaying }
         );
+        if (turn !== turnRef.current) return; // left while it was loading
         audio.setGeneratingTTS(true);
         // Show playback UI as soon as first chunk arrives.
         // Autoplay may or may not work (iOS blocks it); the playback UI
@@ -783,6 +888,11 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       }
       continuingChainRef.current = false;
       setTtsGenerating(false);
+      if (closingRef.current) {
+        // Its words are said; what its tools do is not.
+        audio.setGeneratingTTS(false);
+        return;
+      }
       // The queue ends once the announcement is in (or not due).
       endTurnAudio(llmNodeId, { alone: firstChunkRef.current });
       // The turn ended with nothing (more) to play — e.g. a final answer
@@ -853,8 +963,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // the UI there while the appended audio plays.
       awaitingNextNodeRef.current = false;
       queueLengthRef.current += 1;
+      const turn = turnRef.current;
       audio.appendChunkToQueue(ttsUrl, null, takeChapterTitle())
-        .then(() => setPhase('playback'));
+        .then(() => { if (turn === turnRef.current) setPhase('playback'); });
     } else {
       firstChunkRef.current = false;
       queueLengthRef.current = 1;
@@ -873,7 +984,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     } else {
       continuingChainRef.current = false;
       // The queue ends once the announcement is in (or not due).
-      endTurnAudio(llmNodeId);
+      if (closingRef.current) audio.setGeneratingTTS(false);
+      else endTurnAudio(llmNodeId);
     }
   }, [llmNodeId, audio, ttsTitle, stopSilentAudio, advanceChain, endTurnAudio]);
 
@@ -900,8 +1012,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // now; the completion effect below then only does the turn's bookkeeping.
   useEffect(() => {
     if (!llmNodeId || !llmData || llmData.node_id !== llmNodeId) return;
+    if (leftNodeRef.current === llmNodeId) return;
     if (['completed', 'failed', 'cancelled'].includes(llmStatus)) return;
-    if (!llmData.tts_streaming) return;
+    if (!llmData.tts_streaming || !isPlayed()) return;
     if (ttsTriggeredForNodeRef.current === llmNodeId) return;
     console.log('[VoiceSession] TTS attach while the reply streams:', { llmNodeId });
     voiceTiming.mark('tts_attach');
@@ -913,7 +1026,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   }, [llmNodeId, llmData, llmStatus]);
 
   useEffect(() => {
-    if (!llmNodeId) return;
+    if (!llmNodeId || leftNodeRef.current === llmNodeId) return;
     // NOTE: deliberately not gated on llmData.content being non-empty — a
     // completed node with EMPTY content must still resolve the phase (the
     // skip-TTS branch below), otherwise the turn hangs on "Thinking...".
@@ -932,7 +1045,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // interim text carries no proposals to parse.
       if (firstCompletion && continuationId == null) {
         // Asked now, so the answer is in when the reply's audio ends.
-        askAnnouncement(llmNodeId);
+        if (!closingRef.current) askAnnouncement(llmNodeId);
         const wasInitialResume = initialResumeRef.current;
         if (initialResumeRef.current) {
           initialResumeRef.current = false;
@@ -953,6 +1066,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
           onLLMCompleteRef.current(llmNodeId, llmData.content || '', wasInitialResume);
         }
       }
+
+      // Only read: Record was pressed, or there is nothing to say.
+      if (!isPlayed()) return;
 
       // Streamed (#367): the TTS stream is attached already. If its first
       // audio hasn't landed yet, it gets the real chapter title now.
@@ -995,6 +1111,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // Await the TTS POST before enabling SSE to avoid the race where
       // the EventSource connects before tts_task_status is set to 'pending'.
       api.post(`/nodes/${llmNodeId}/tts`).then((res) => {
+        if (turn !== turnRef.current) return; // the reply was left meanwhile
         if (res.status === 200 && res.data.tts_url) {
           // TTS was already fully generated — no SSE. Deliver queue-style
           // so a chain can still append/advance (loadAudio broke the chain
@@ -1023,6 +1140,11 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         // turn's recording or chain (the app's replyFailed guards the
         // same way).
         if (turn !== turnRef.current) return;
+        if (closingRef.current) {
+          // Its words are on the page.
+          finishGenerating();
+          return;
+        }
         soundReplyFailure(llmNodeId, turn);
         setReplyHidden(true);
         setHasError(true);
@@ -1039,6 +1161,10 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       failureToastedForNodeRef.current = llmNodeId;
       // Failed or refused: Text Mode no longer opens it.
       setReplyHidden(true);
+      if (closingRef.current) {
+        endClosing({ type: 'status', status: 'failed' });
+        return;
+      }
       // Refused before any call for the thread's length (#648): said
       // aloud instead of the error sound, and the screen shows the limit
       // with the way to a new thread.
@@ -1161,7 +1287,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       if (ttsGenerating) {
         try {
           const res = await api.get(`/nodes/${llmNodeId}/tts-status`, { timeout: 10000 });
-          if (cancelled) return;
+          if (cancelled || turn !== turnRef.current) return;
           if (res.data.status === 'completed' && res.data.node?.audio_tts_url) {
             if (completedSeenAt == null) completedSeenAt = Date.now();
             const waited = Date.now() - completedSeenAt;
@@ -1188,6 +1314,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
               setTtsGenerating(false);
               deliverFullTtsRef.current(res.data.node.audio_tts_url);
             }
+          } else if (res.data.status === 'failed' && closingRef.current) {
+            finishGenerating();
           } else if (res.data.status === 'failed') {
             soundReplyFailure(llmNodeId, turn);
             setReplyHidden(true);
@@ -1219,7 +1347,30 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     }
   }, [hasError]);
 
+  // Called in the press. The same press asks for a live conversation, which
+  // listens to the recording once there is one; without it (or where it can't
+  // start) the recording is all there is.
+  const startRecording = useCallback(() => {
+    const nodeId = threadParentIdRef.current;
+    const sound = live ? liveCall.press(nodeId) : null;
+    if (!sound) {
+      streaming.startStreaming(nodeId);
+      return;
+    }
+    entryNotedRef.current = false;
+    if (audio.isPlaying) audio.pause();
+    streaming.startStreaming(nodeId, { audio: sound, live: true }).then((records) => {
+      if (records) liveCall.open({ nodeId, entry: nodeId ? null : entry });
+      else liveCall.reset();
+    });
+  }, [streaming, live, liveCall, audio, entry]);
+
   const handleStart = useCallback(() => {
+    if (Date.now() < noRecordUntilRef.current) return;
+    if (closingRef.current) {
+      handleContinueRef.current();
+      return;
+    }
     turnRef.current += 1;
     // The last turn's reply (a failed one too) is not this turn's.
     setReplyHidden(true);
@@ -1231,22 +1382,18 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     setHasError(false);
     startSilentAudio(); // User gesture context — activates iOS lock screen controls
     armLongRecordingAlert();
-    streaming.startStreaming(threadParentIdRef.current);
-  }, [streaming, startSilentAudio, armLongRecordingAlert]);
+    startRecording();
+  }, [startRecording, startSilentAudio, armLongRecordingAlert]);
 
-  const handleStop = useCallback(() => {
-    voiceTiming.startTurn();
-    setIsStopping(true);
-    // Unlock audio on desktop Safari/Chrome during user gesture.
-    // Skip on iOS — autoplay is blocked there regardless, and the silent audio
-    // playback conflicts with active Bluetooth mic streams (crashes headphones).
-    if (!isIOS) audio.warmup();
+  const finalizeRecording = useCallback(({ gaveWay = false } = {}) => {
     // Pass workflow params so the server can kick off LLM + TTS without
     // waiting for the frontend to foreground.
     const extraParams = {};
     if (threadParentIdRef.current) extraParams.parent_id = threadParentIdRef.current;
     else if (entry) extraParams.entry = entry;
     if (model) extraParams.model = model;
+    // The page has said that Loore answers after Stop.
+    if (gaveWay) extraParams.gave_way = true;
     // Keep silent audio playing until stopStreaming completes — on iOS it's the
     // only thing preventing the OS from suspending JS while the final chunk
     // upload and finalize request are in flight.
@@ -1254,15 +1401,163 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       voiceTiming.mark('finalize_acked');
       stopSilentAudio();
     });
-  }, [streaming, stopSilentAudio, audio, model, entry]);
+  }, [streaming, stopSilentAudio, model, entry]);
+
+  const stoppedAtRef = useRef(0);
+  const handleStop = useCallback(() => {
+    voiceTiming.startTurn();
+    setIsStopping(true);
+    // Unlock audio on desktop Safari/Chrome during user gesture.
+    // Skip on iOS — autoplay is blocked there regardless, and the silent audio
+    // playback conflicts with active Bluetooth mic streams (crashes headphones).
+    if (!isIOS) audio.warmup();
+    // A live conversation sends what has no answer yet, and says how it goes
+    // on (onOver, below).
+    stoppedAtRef.current = Date.now();
+    if (liveCall.stop()) return;
+    if (live) streaming.along.goOn({ stopped: true });
+    finalizeRecording({ gaveWay: live });
+  }, [audio, live, liveCall, streaming, finalizeRecording]);
   handleStopRef.current = handleStop;
 
+  // ── How a live conversation goes on on this page ─────────────────────
+  const entryNotedRef = useRef(false);
+  // The next turn hangs under *node*; a reload goes on there.
+  const goOnUnder = (node) => {
+    threadParentIdRef.current = node ?? null;
+    const url = new URL(window.location);
+    if (node != null) url.searchParams.set('parent', String(node));
+    else url.searchParams.delete('parent');
+    url.searchParams.delete('resume');
+    window.history.replaceState({}, '', url);
+  };
+  // There is no answer to what was said last: said and shown as after a
+  // recording (onComplete above).
+  const refuseLiveTurn = ({ code, message }) => {
+    if (code === LENGTH_REFUSAL) {
+      refuseForThreadLength(message);
+      return;
+    }
+    sayTurnRefusal(code);
+    if (code === AI_USAGE_REFUSAL) {
+      if (onAiUsageRefusedRef.current) onAiUsageRefusedRef.current('thread');
+      return;
+    }
+    const text = message || REFUSAL_SENTENCES[code];
+    // Those two have a banner and a dialog of their own (api.js).
+    if (text && !['subscription_required', 'free_period_not_started'].includes(code)) {
+      addToast(text, 8000);
+    }
+    if (code === APPROVAL_REFUSAL && onApprovalPendingRef.current) onApprovalPendingRef.current();
+  };
+  // The conversation is over, and Loore closes it (call/closing.js). Without a
+  // *replyId* there is nothing (more) to say.
+  const closeConversation = ({
+    replyId, placeId, aloud, tools,
+  }) => {
+    voiceTiming.endTurn();
+    audio.stop();
+    stopSilentAudio();
+    setIsStopping(false);
+    setPhase('ready');
+    noRecordUntilRef.current = stoppedAtRef.current + RECORD_AFTER_STOP_MS;
+    if (!replyId) {
+      if (placeId) goOnUnder(placeId);
+      if (onLiveOver) onLiveOver({ reason: 'closed', node: placeId || null });
+      return;
+    }
+    closingRef.current = createClosing({
+      replyId, placeId, aloud, tools,
+    });
+    setClosing(closingRef.current.view());
+    goOnUnder(replyId);
+    setLlmNodeId(replyId);
+  };
+  // It is over without a word: the thread goes on where it stood.
+  const endClosing = (event) => {
+    tellClosing(event);
+    const { parent } = closingRef.current.view();
+    closingRef.current = null;
+    setClosing(null);
+    finishGenerating();
+    leftNodeRef.current = llmNodeIdRef.current;
+    setLlmNodeId(null);
+    goOnUnder(parent);
+    if (onLiveOver) onLiveOver({ reason: 'closed', node: parent });
+  };
+  liveHandlersRef.current = {
+    onNode: (node) => {
+      goOnUnder(node);
+      if (!entryNotedRef.current && onEntrySavedRef.current) onEntrySavedRef.current();
+      entryNotedRef.current = true;
+      if (onLiveNode) onLiveNode(node);
+    },
+    onOver: (how) => {
+      if (how.reason === 'recording') {
+        const stopped = how.why === 'finalize';
+        goOnUnder(how.parentId);
+        streaming.along.goOn({ stopped });
+        if (stopped) {
+          // Also when nobody pressed Stop: three minutes without a word.
+          setIsStopping(true);
+          finalizeRecording();
+        }
+        return;
+      }
+      streaming.along.over();
+      stopSilentAudio();
+      setIsStopping(false);
+      if (how.node) goOnUnder(how.node);
+      if (how.closing) {
+        if (how.entryId && onEntrySavedRef.current) onEntrySavedRef.current();
+        closeConversation({
+          replyId: how.replyId, placeId: how.node, aloud: how.aloud, tools: how.tools,
+        });
+        if (how.why === 'quiet') addToast(NOBODY_SPOKE_TEXT, 8000);
+        return;
+      }
+      if (how.reason === 'answered') {
+        // As after a recording: the usual reply is on its way.
+        lastUserNodeIdRef.current = how.entryId || how.node || null;
+        setPhase('processing');
+        audio.stop();
+        if (onEntrySavedRef.current) onEntrySavedRef.current();
+        voiceTiming.setTurnNode(how.replyId);
+        voiceTiming.mark('llm_node_known');
+        setLlmNodeId(how.replyId);
+        return;
+      }
+      setPhase('ready');
+      noRecordUntilRef.current = stoppedAtRef.current + RECORD_AFTER_STOP_MS;
+      if (how.reason === 'refused') {
+        if (how.entryId && onEntrySavedRef.current) onEntrySavedRef.current({ warning: true });
+        refuseLiveTurn(how);
+      } else if (how.reason === 'quiet') {
+        addToast(NOBODY_SPOKE_TEXT, 8000);
+      }
+      // Loore's closing turn was left out: a change waits in this thread.
+      if (how.reason !== 'refused' && how.code === APPROVAL_REFUSAL
+          && onApprovalPendingRef.current) onApprovalPendingRef.current();
+      if (onLiveOver) onLiveOver({ reason: how.reason, node: how.node || null });
+    },
+    onGone: () => {
+      stopSilentAudio();
+      streaming.cancelStreaming();
+      setIsStopping(false);
+      setPhase('ready');
+      if (onInterruptedLeft) onInterruptedLeft();
+    },
+  };
+
   const handleContinue = useCallback((extraReset) => {
+    if (Date.now() < noRecordUntilRef.current) return;
     turnRef.current += 1;
+    leaveClosing();
     voiceTiming.endTurn();
     audio.stop();
     ttsSSE.disconnect();
     ttsSSE.reset();
+    leftNodeRef.current = llmNodeIdRef.current;
     setLlmNodeId(null);
     ttsTriggeredForNodeRef.current = null;
     completionHandledForNodeRef.current = null;
@@ -1290,8 +1585,12 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     setPhase('recording');
     startSilentAudio(); // User gesture context
     armLongRecordingAlert();
-    streaming.startStreaming(threadParentIdRef.current);
-  }, [audio, ttsSSE, streaming, startSilentAudio, armLongRecordingAlert]);
+    startRecording();
+    // leaveClosing uses only refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audio, ttsSSE, streaming, startRecording, startSilentAudio, armLongRecordingAlert]);
+
+  handleContinueRef.current = handleContinue;
 
   const setThreadParentId = useCallback((id) => {
     threadParentIdRef.current = id;
@@ -1318,6 +1617,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     ttsSSE.disconnect();
     ttsSSE.reset();
     setPhase('ready');
+    leftNodeRef.current = llmNodeIdRef.current;
     setLlmNodeId(null);
     ttsTriggeredForNodeRef.current = null;
     completionHandledForNodeRef.current = null;
@@ -1345,6 +1645,14 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // mime_mismatch).
   const handleResumeSession = useCallback(({ sessionId, draftId, chunkCount, parentId: draftParentId, mimeType }) => {
     turnRef.current += 1;
+    if (closingRef.current) {
+      leaveClosing();
+      audio.stop();
+      ttsSSE.disconnect();
+      setTtsGenerating(false);
+      leftNodeRef.current = llmNodeIdRef.current;
+      setLlmNodeId(null);
+    }
     // Restore thread context so finalization uses the correct parent
     if (draftParentId != null) {
       threadParentIdRef.current = draftParentId;
@@ -1360,19 +1668,24 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     startSilentAudio();
     armLongRecordingAlert();
     streaming.resumeStreaming(sessionId, draftId, chunkCount, mimeType);
-  }, [streaming, startSilentAudio, armLongRecordingAlert]);
+    // leaveClosing uses only refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming, startSilentAudio, armLongRecordingAlert, audio, ttsSSE]);
 
+  const { mute: muteLiveCall } = liveCall;
   const handlePauseRecording = useCallback(() => {
+    if (isLive) { muteLiveCall(true); return; }
     streaming.pauseRecording();
-  }, [streaming]);
+  }, [streaming, isLive, muteLiveCall]);
 
   const handleResumeRecording = useCallback(() => {
+    if (isLive) { muteLiveCall(false); return; }
     // Restart the silent keepalive inside the user-gesture context (lock
     // screen play press) so the lock screen flips back to "playing".
     const el = silentAudioRef.current?.el;
     if (el) el.play().catch(() => {});
     streaming.resumeRecording();
-  }, [streaming]);
+  }, [streaming, isLive, muteLiveCall]);
 
   // Pause the silent keepalive ONLY during a mic interruption. iOS
   // lock-screen controls follow the audio ELEMENT's actual state, not the
@@ -1398,7 +1711,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // iOS lock screen controls
   useMediaSession({
     phase,
-    isPaused: streaming.isPaused,
+    isPaused: isLive ? liveCall.muted : streaming.isPaused,
     duration: streaming.duration,
     handlePauseRecording,
     handleResumeRecording,
@@ -1430,9 +1743,12 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     // The turn's reply node once the server has named it: while it is
     // still written and spoken too (#367), when onLLMComplete hasn't run.
     // Null once it failed or was refused, and from the next Record.
-    replyNodeId: replyHidden ? null : llmNodeId,
+    // Nor a closing turn that has no word yet: it may go away.
+    replyNodeId: replyHidden || (closing && !closing.text) ? null : llmNodeId,
+    closing,
     llmData,
     streaming,
+    liveCall,
     audio,
     ttsGenerating,
     handleStart,

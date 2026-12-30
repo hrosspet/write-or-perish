@@ -136,8 +136,9 @@ class ReplyStream:
     off. It must never propagate into the provider's stream loop, which
     would abort the model call itself.
 
-    *call*: a live call's reply. The answer ``[listening]`` ends it before
-    a word is shown or spoken (CallStopped, which is no Exception)."""
+    *call*: a live call's reply. An answer that says nothing
+    (``[listening]``, ``[silent until stop]``) ends it before a word is
+    shown or spoken (CallStopped, which is no Exception)."""
 
     def __init__(self, node, canonicalize=None, speech=None, show=True,
                  call=None):
@@ -191,7 +192,10 @@ class ReplyStream:
             text = self._gate.feed(text)
             if self._gate.listening:
                 from backend.utils.live_call_reply import CallStopped
-                raise CallStopped("listening")
+                raise CallStopped("until_stop" if self._gate.until_stop
+                                  else "listening")
+            if self._gate.promised:
+                self._call.promise()
         self._take(text)
 
     def finish(self):

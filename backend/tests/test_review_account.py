@@ -378,7 +378,7 @@ ALLOWED = {
         # A live call: its start is refused, and nothing else works
         # without the call the start gives out.
         "call.start", "call.secret", "call.turn", "call.stop",
-        "call.entry_audio", "call.end",
+        "call.entry_audio", "call.end", "call.recording",
     },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.

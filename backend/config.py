@@ -232,6 +232,10 @@ class Config:
     # unless set; set to an empty value, a call sends none, as every other
     # reply.
     LIVE_CALL_EFFORT = os.environ.get("LIVE_CALL_EFFORT", "low").strip()
+    # Whether Loore's closing words after Stop are read aloud
+    # (utils/live_call_closing). The apps ask with every Stop (``aloud``).
+    LIVE_CALL_END_ALOUD = os.environ.get(
+        "LIVE_CALL_END_ALOUD", "true").lower() in ("1", "true", "yes")
     # The model that writes down the speech of a call while it is spoken
     # (OpenAI's realtime transcription; the browser connects with a
     # short-lived secret). It must have a price in AUDIO_PRICING.
@@ -805,6 +809,9 @@ class Config:
         os.environ.get("FIRST_REFLECTION_TURNS") or "5")
     FIRST_REFLECTION_AUDIO_MINUTES = int(
         os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
+    # Live conversation before the start, in all (utils/reflection_live).
+    FIRST_REFLECTION_LIVE_MINUTES = int(
+        os.environ.get("FIRST_REFLECTION_LIVE_MINUTES") or "20")
     # People without a letter (Peter, 2026-12-11: "The same rule for
     # everyone"; 2026-12-14: no card before the free period; backend/utils/
     # free_period.py D8, signup_reflection.py). With COHORT_V1 on and the

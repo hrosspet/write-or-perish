@@ -94,6 +94,7 @@ def test_warnings_that_are_not_refusals_have_no_code(st):  # noqa: F811
     """Nothing heard, nothing transcribed, a placeholder error: a toast
     only, as before."""
     for warning in (st.VOICE_REPLY_SKIPPED_NO_WORDS,
+                    st.VOICE_REPLY_SKIPPED_NO_SOUND,
                     st.VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED,
                     st.VOICE_REPLY_SKIPPED_READ_ONLY.format(model="x"),
                     "Unknown key in {user_export}", None, ""):

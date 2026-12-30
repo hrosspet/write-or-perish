@@ -92,6 +92,7 @@ class TestGate:
     ROUTES = (("post", "/api/call/start"), ("post", "/api/call/secret"),
               ("post", "/api/call/turn"), ("post", "/api/call/stop"),
               ("post", "/api/call/end"), ("get", "/api/call/reply/1"),
+              ("post", "/api/call/recording"),
               ("get", "/api/call/timing"),
               ("post", "/api/call/entry/1/audio"))
 
@@ -248,7 +249,7 @@ class TestStart:
         return _client(app, user).post(
             "/api/call/secret", json={"call_id": call["call_id"]})
 
-    def test_eight_secrets_in_an_hour(self, call_app, alice, monkeypatch):
+    def test_forty_secrets_in_an_hour(self, call_app, alice, monkeypatch):
         clock = [1_800_000_000.0]
         monkeypatch.setattr(live_call.time, "time", lambda: clock[0])
         call = _start(call_app, alice)
@@ -264,15 +265,15 @@ class TestStart:
         assert refused.get_json()["code"] == "too_many_secrets"
         assert _client(call_app, alice).post(
             "/api/call/start", json={}).status_code == 429
-        assert len(call_app.sent) == live_call.MAX_SECRETS == 8
+        assert len(call_app.sent) == live_call.MAX_SECRETS == 40
         clock[0] += 3601
         assert self._more(call_app, alice, call).status_code == 200
 
-    def test_four_secrets_nothing_was_reported_on(
+    def test_twelve_secrets_nothing_was_reported_on(
             self, call_app, alice, monkeypatch):
         clock = [1_800_000_000.0]
         monkeypatch.setattr(live_call.time, "time", lambda: clock[0])
-        for _ in range(4):
+        for _ in range(12):
             call = _start(call_app, alice)
             # An end with nothing in it is no report.
             assert _client(call_app, alice).post("/api/call/end", json={
@@ -281,14 +282,14 @@ class TestStart:
         start = _client(call_app, alice).post
         refused = start("/api/call/start", json={})
         assert refused.status_code == 429
-        assert "You can call again in 56 minutes." in (
+        assert "You can call again in 48 minutes." in (
             refused.get_json()["error"])
-        assert refused.get_json()["retry_after"] == 3600 - 240
-        clock[0] += 3600 - 240 + 1
+        assert refused.get_json()["retry_after"] == 3600 - 720
+        clock[0] += 3600 - 720 + 1
         assert start("/api/call/start", json={}).status_code == 200
 
     def test_a_turn_reports_on_its_calls_secrets(self, call_app, alice):
-        calls = [_start(call_app, alice) for _ in range(4)]
+        calls = [_start(call_app, alice) for _ in range(12)]
         _said(call_app, alice, calls[1], "Hello.")
         assert self._more(call_app, alice, calls[1]).status_code == 200
         assert self._more(call_app, alice, calls[1]).status_code == 429
@@ -747,9 +748,27 @@ class TestWithoutRedis:
 # ── Speaking over a reply ────────────────────────────────────────────────
 
 class TestStop:
-    def _stop(self, app, user, reply_id, heard=0):  # noqa: F811
+    def _stop(self, app, user, reply_id, heard=0, **more):  # noqa: F811
         return _client(app, user).post("/api/call/stop", json={
-            "reply_id": reply_id, "heard": heard})
+            "reply_id": reply_id, "heard": heard, **more})
+
+    def test_people_read_what_stopped_it(self, call_app, alice):
+        """Their voice, or (``ended``) Stop, the page left, live over."""
+        from backend.utils.interrupted import interrupted_of
+        call = _start(call_app, alice)
+        lines = []
+        for heard, more in ((8, {}), (8, {"ended": True}), (0, {}),
+                            (0, {"ended": True})):
+            _, reply = _said(call_app, alice, call, "Tell me.")
+            _written(reply, "It is so. You went home.")
+            self._stop(call_app, alice, reply.id, heard, **more)
+            lines.append(interrupted_of(
+                _db.session.get(Node, reply.id), alice.id)["line"])
+        assert lines == [
+            "You spoke here. Loore didn't say the rest:",
+            "Loore was stopped here. It didn't say the rest:",
+            "You spoke before Loore did. It would have said:",
+            "Loore was stopped before it spoke. It would have said:"]
 
     def test_a_reply_being_written_ends_where_it_is(self, call_app, alice):
         call = _start(call_app, alice)

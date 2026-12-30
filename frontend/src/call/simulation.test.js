@@ -16,7 +16,7 @@ import { USUAL, simulateCall } from './simulation';
 
 jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('./microphone', () => ({
-  ...jest.requireActual('./microphone'), askForMicrophone: jest.fn(), listenTo: jest.fn(),
+  ...jest.requireActual('./microphone'), listenTo: jest.fn(),
 }));
 jest.mock('./player', () => ({ createPlayer: jest.fn() }));
 jest.mock('./server', () => ({ ...jest.requireActual('./server'), uploadRecording: jest.fn() }));
@@ -56,6 +56,13 @@ const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length 
 
 test('whatever breaks, every word stands in the thread once', async () => {
   const { wrong } = await calls(Number(env.COUNT || 12), { ...USUAL, ...OPTIONS });
+  expect(wrong).toEqual([]);
+}, 3600000);
+
+test('also when the server answers the start only after many seconds', async () => {
+  const { wrong } = await calls(Number(env.LATE || 6), {
+    ...USUAL, startsWithin: 20000, openaiFails: false, networkFails: false, ...OPTIONS,
+  });
   expect(wrong).toEqual([]);
 }, 3600000);
 

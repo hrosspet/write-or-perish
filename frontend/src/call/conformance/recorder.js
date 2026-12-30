@@ -24,7 +24,6 @@ export const recording = { calls: [], words: {}, detectors: [], gates: [], level
 //                                  it wasn't asked); commands: left out
 //                                  when there are none
 //   ['view', position, view]       the view, when it is not the one before
-//   ['unheard', true]
 export function recordedEngine(createEngine) {
   return (options) => {
     const call = {
@@ -57,7 +56,7 @@ export function recordedEngine(createEngine) {
         time += ms;
         asked = 0;
         const commands = engine.handle(event);
-        const isQuiet = event.type === 'tick' && !event.dip && !commands.length && asked === 0;
+        const isQuiet = event.type === 'tick' && !event.dip && !event.behind && !commands.length && asked === 0;
         if (isQuiet) call.steps.push(ms);
         else {
           call.steps.push(JSON.parse(JSON.stringify(
@@ -67,11 +66,6 @@ export function recordedEngine(createEngine) {
         return commands;
       },
       view,
-      hasUnheard() {
-        const answer = engine.hasUnheard();
-        call.steps.push(['unheard', answer]);
-        return answer;
-      },
     };
   };
 }
@@ -103,8 +97,9 @@ export function recordedWords(words) {
 //   [-31.2, 0.94, true, 100, 160, false]   a voice began: *since*, *from*, and
 //                   whether it is *sure*; once more when it becomes sure
 //   [-70.3, 0.1, false, 200]   it ended, so many ms ago
-//   'loore', 'alone', 'less', 'as', 'reset'    the other calls
-//   {dip, room}     asked in between
+//   'loore', 'alone', 'less', 'reset'    the other calls; 'leaks', 'no leak':
+//                   leaks(true) and leaks(false)
+//   {dip, room, leak}    asked in between
 // The gate: 'close', 'reset', or [voice, how many frames came out], with the
 // detector's *from* as a third when it was given one.
 export function recordedVoice(voice) {
@@ -162,8 +157,8 @@ export function recordedVoice(voice) {
           isLoore = !!on;
           return on ? 'loore' : 'alone';
         }),
+        leaks: plain('leaks', (on) => (on ? 'leaks' : 'no leak')),
         lessSensitive: plain('lessSensitive', () => 'less'),
-        asSensitive: plain('asSensitive', () => 'as'),
         reset: plain('reset', () => 'reset'),
         get voice() { return detector.voice; },
         get sure() { return detector.sure; },
@@ -175,6 +170,10 @@ export function recordedVoice(voice) {
         get room() {
           steps.push({ room: rounded(detector.room, 6) });
           return detector.room;
+        },
+        get leak() {
+          steps.push({ leak: rounded(detector.leak, 6) });
+          return detector.leak;
         },
       };
     },

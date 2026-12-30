@@ -1,7 +1,11 @@
 // The rules of a live call (docs/LIVE-CALL.md) as a state machine. Events
 // go in, commands come out; nothing here knows a browser, so every rule has
-// a test (engine.test.js). The hook (hooks/useCall) feeds the events and
-// carries out the commands.
+// a test (engine.test.js). session.js feeds the events and carries out the
+// commands.
+//
+// The usual recording of the Voice page runs along with every call
+// (docs/LIVE-CALL.md). A call ends in one of three ways: with an answer to
+// Stop, silently, or the recording goes on without it.
 //
 // Words used here:
 //   segment  a stretch of the person's sound between two pauses, numbered
@@ -21,28 +25,44 @@
 //   silence {since}                     it ended
 //   words {segment, text, final, lost}  the segment's words so far; lost:
 //                                       the transcription gave up on it
-//   offline, online                     the transcription connection
+//   offline {starting}, online          the transcription connection. starting:
+//                                       the server has not answered the start
+//                                       yet; offline without it once it has
 //   microphone {ok, blocked}            the microphone was lost / is back;
 //                                       blocked: the browser refuses it, and
 //                                       this is what the person can do
 //   mute, unmute
-//   answered {key, entryId, replyId, text}  the server made the entry; text:
-//                                       its words, when they were taken from
-//                                       the recording (missing: true)
+//   answered {key, entryId, replyId, text, then}  the server made the entry;
+//                                       text: its words, when they were taken
+//                                       from the recording (missing: true);
+//                                       then: after this answer live is over:
+//                                       "record" or "close" (the call).
+//                                       To Stop: closing, aloud: the reply is
+//                                       Loore's closing turn; replyId null:
+//                                       there is none (code: why it was left
+//                                       out), and all is done
 //   trouble {key}                       a try to send the turn failed; it is
 //                                       tried again
 //   taken {key}                         the server has the entry; its words
 //                                       are still to come from the recording
-//   refused {key, message, ends, entryId}  there is no reply; entryId: what
-//                                       was said is in the thread
+//   refused {key, message, code, ends, entryId}  there is no reply; entryId:
+//                                       what was said is in the thread
 //   text, part, listening, done {speech}, failed (with replyId): the reply's
 //                                       stream; speech false: not all of it
-//                                       could be read aloud
+//                                       could be read aloud. text and done,
+//                                       atStop: Loore says that it prepares a
+//                                       change at Stop. listening, untilStop:
+//                                       they asked it to only listen
 //   sounding {replyId}                  its first sound left the player
 //   heard {replyId, index}              that part was played to its end
-//   end {reason}, leave                 the person ends the call / the page
-//                                       closes
-//   tick {dip}                          time passed (about ten a second); dip:
+//   stop                                the person presses Stop: "answer now".
+//                                       An answer that has only just begun is
+//                                       said to its end (STOP_HEARD_MS)
+//   plain {why, atOnce}                 live cannot go on: the recording does,
+//                                       when Loore has said what it is saying
+//   leave                               the page closes
+//   tick {dip, behind}                  time passed (about ten a second); behind:
+//                                       ms the sound is behind on its way; dip:
 //                                       for how long the voice has been quiet
 //                                       though it doesn't count as ended yet
 //
@@ -53,19 +73,49 @@
 //                                       are understood as a whole
 //   commit {segment}                    no more sound for this segment
 //   turn {key, text, parentId, replaces, silent, segments, missing, pausedAt}
+//        and at Stop {final, promised, after}: the server decides what it
+//                                       brings, see "over"; text is empty when
+//                                       nothing is unanswered. after: the turn
+//                                       that is still on its way, whose entry
+//                                       this one goes on with
 //   follow {replyId}, unfollow {replyId}
 //   load {replyId, index, url, seconds}, begin {replyId}
 //   quieter, hold, louder, silence      Loore's voice; held it waits where it
 //                                       is, and louder lets it go on
-//   stop {replyId, heard}               tell the server; heard in characters
+//   stop {replyId, heard, ended}        tell the server; heard in characters;
+//                                       ended: not the person's voice stopped it
+//                                       (Stop, the page left, live gave way)
+//   deaf                                Stop, as Loore began to speak: nothing
+//                                       more is heard, the microphone goes off,
+//                                       and the answer goes on
 //   recording {entryId, segments}       the entry is complete
+//   passed {entryId, parentId, clean}   and answered: what is recorded now
+//                                       belongs to the next one, under
+//                                       parentId. All since the last turn, or
+//                                       (clean) from now on
 //   lessSensitive                       Loore's own voice, or a noise, was taken
 //                                       for the person's while Loore spoke
 //   asSensitive                         and that is long ago
-//   finish {reason, text, parentId, segments, missing, after, unsaved}
-//                                       after: the turn still on its way, under
-//                                       which the text belongs; unsaved: the
-//                                       text with that turn's words
+//   finish {reason, message, code, text, parentId, missing}
+//                                       the call ends without an answer; text:
+//                                       what the thread doesn't have. reason:
+//                                       stopped, quiet, refused, close, leave
+//   over {reason: 'answered', replyId, entryId}    the usual reply to Stop
+//        {reason: 'answered', closing: true, aloud, why, replyId, entryId}
+//                                       the conversation is over, and Loore
+//                                       makes its closing turn: the page is
+//                                       ready again at once. why: stopped or
+//                                       quiet (nobody spoke for three minutes)
+//        {reason: 'stopped' or 'quiet', entryId, code}  it is over, and there
+//                                       is nothing more
+//        {reason: 'refused', message, code, entryId}  or why there is no reply
+//        {reason: 'recording', why, parentId, gaveWay}  the recording goes on,
+//                                       under parentId. why: finalize (Stop: its
+//                                       words are needed), until-stop, limit,
+//                                       or what "plain" said. gaveWay: live was
+//                                       over before Stop, and the page says that
+//                                       Loore answers after it; the finalize
+//                                       tells the server
 
 import {
   asSaid, charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
@@ -73,6 +123,12 @@ import {
 } from './words';
 
 export const RULES = {
+  // The start (server.js). INTRODUCED HEURISTICS: so long an answer to it is
+  // waited for, from the press on; and so long after a request that got no
+  // answer it is asked for once more. On a full connection a packet can take
+  // 3 s, and a request several.
+  START_WITHIN_MS: 20000,
+  START_AGAIN_MS: 1000,
   // From the specification.
   PAUSE_MS: 600,
   LONG_PAUSE_MS: 2500,
@@ -140,8 +196,18 @@ export const RULES = {
   // And not before Loore has spoken this long without the microphone taking
   // anything for a voice: then its own does not come back from there.
   NO_ECHO_MS: 2000,
-  // End waits this long for the last words.
+  // Stop means "answer now". Pressed when less than this of an answer was
+  // heard, the person did not mean that answer but was still waiting for it:
+  // it is said to its end, and no other is made. From here on, or pressed
+  // once more after this long, it means silence.
+  STOP_HEARD_MS: 1000,
+  // Stop waits this long for the last words.
   ENDING_MS: 2000,
+  // A final turn that does not get through for this long: Stop is that of
+  // the recording, which has its own ways without a network.
+  STOP_TROUBLE_MS: 8000,
+  // Without the transcription for this long the recording goes on alone.
+  PLAIN_AFTER_MS: 20000,
   // Sounds without a word while Loore speaks: from this many on they are
   // taken for its own voice from the loudspeaker (or a loud room), and the
   // person has to be louder. A cough is one; without this Loore's voice
@@ -151,11 +217,27 @@ export const RULES = {
   SENSITIVE_AGAIN_MS: 60000,
   // Shorter sounds are not taken for speech when nothing can tell.
   UNHEARD_SOUND_MS: 400,
+  // As much sound of a voice without a word since the last answer is not a
+  // cough: live could not write it down, and the recording has it.
+  UNWRITTEN_MS: 1500,
   // An echo is over when Loore's sound is. A sound that begins this long after
   // it, or lasts this much longer, is the person, also when they answer in
   // Loore's own words ("relief or guilt?" - "Guilt.").
   ECHO_BEGINS_MS: 100,
   ECHO_LASTS_MS: 400,
+  // The sound is this far behind on a slow line, more than it ever is on a good
+  // one: then nothing is late, lost or a noise only because no word came.
+  BEHIND_MS: 500,
+  // The page says "Reconnecting" when the sound is this far behind, or when
+  // somebody has waited in silence for so long and the line is why.
+  BEHIND_SAID_MS: 5000,
+  WAIT_SAID_MS: 6000,
+  // And the recording goes on alone when it is this far behind, or when they
+  // have waited so long in all, since Loore last spoke: of each pause the part
+  // that is longer than one before an answer usually is.
+  BEHIND_TOO_FAR_MS: 30000,
+  WAIT_TOO_LONG_MS: 30000,
+  WAIT_USUAL_MS: 4000,
   // A connection that was back for less than this was not back.
   BACK_MS: 4000,
   // A connection that is back sooner is not mentioned.
@@ -166,6 +248,10 @@ export const RULES = {
   SAID_BEFORE: 90,
   SAID_AFTER: 60,
 };
+
+// On the screen when the start got no answer and the recording goes on alone.
+// (Peter, 30 December 2026: word for word.)
+export const SLOW_START_TEXT = 'The connection is slow. Loore answers after Stop.';
 
 export const SILENT_REPLY_TEXT = "Loore's voice is missing for now. "
   + 'You can read the answer here, and go on speaking.';
@@ -186,9 +272,9 @@ const newEntry = () => ({
   kept: false, // closed: its recording was handed over
 });
 
-const newReply = (key) => ({
+const newReply = (key, askedAt) => ({
   key, id: null, text: '', parts: [], loaded: 0, played: 0, begun: false,
-  begunAt: null, soundAt: null, done: false, error: null,
+  begunAt: null, soundAt: null, done: false, error: null, askedAt,
 });
 
 export function createEngine({
@@ -205,6 +291,12 @@ export function createEngine({
   const stops = []; // Loore held by the voice alone: whether each was right
   let noEcho = false; // Loore's voice doesn't come back through the microphone
   let offlineSince = null;
+  let starting = false; // the server has not answered the start yet
+  let behind = 0; // how far the sound is behind on its way, in ms
+  let lineSince = null; // since when an answer waits for the line
+  let waited = 0; // how long the person has waited for the line, in ms
+  let tickedAt = null;
+  let behindAt = 0; // the last time it was: words that are missing may still come
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
   let held = false;
@@ -226,6 +318,12 @@ export function createEngine({
   let reply = null;
   let lastReply = null;
   let turns = 0;
+  let passedAt = now; // the last answer was heard, or stopped
+  let heldSince = now; // and was asked for: the running recording has all since
+
+  let promised = false; // Loore said it will prepare a change at Stop
+  let plain = null; // why the recording is to go on alone
+  let stopAt = null; // Stop was pressed then; the answer is said to its end
 
   let note = null; // what went wrong with the last reply
   let ending = null;
@@ -308,10 +406,18 @@ export function createEngine({
 
   // ── Time ───────────────────────────────────────────────────────────────
 
+  // When the last word came of what was kept until the start was answered, up
+  // to this segment: much sound at once is understood for some seconds, and
+  // what is said meanwhile waits behind it.
+  const keptWordAt = (number) => Math.max(0, ...loose()
+    .filter((s) => s.kept && s.number <= number).map((s) => s.wordAt));
+
   // Sound that holds no words: a fan that was switched on, a street. A voice
   // that begins while it goes on counts from there.
-  const isNoise = () => voice && offlineSince === null
-    && now - Math.max(voiceSince, lastWordAt, sure ? sureSince : 0) > RULES.NOISE_MS;
+  const isNoise = () => voice && offlineSince === null && now - Math.max(
+    voiceSince, lastWordAt, sure ? sureSince : 0, lastOffline ? lastOffline.until : 0,
+    keptWordAt(current), behindAt,
+  ) > RULES.NOISE_MS;
 
   // Since when the person has said nothing.
   const quietSince = () => {
@@ -320,11 +426,16 @@ export function createEngine({
   };
   const quietFor = () => now - quietSince();
 
+  // While the sound is behind, none of it is late; after OFFLINE_MS the
+  // recording is asked, as without a connection.
+  const arrivesAt = (segment) => Math.max(segment.committedAt,
+    Math.min(behindAt, segment.committedAt + RULES.OFFLINE_MS));
+
   // Sent once more after a break: its words come one after another again, and
   // the connection may stop in the middle of them. Only the service can say
   // which was the last one.
-  const waitsSince = (segment) => (segment.resent
-    ? Math.max(segment.committedAt, segment.wordAt) : segment.committedAt);
+  const waitsSince = (segment) => Math.max(arrivesAt(segment),
+    segment.resent ? segment.wordAt : 0, keptWordAt(segment.number));
 
   // The segment's words may still come.
   const isWaiting = (segment, patience) => {
@@ -336,11 +447,21 @@ export function createEngine({
         && hasWords(newWordsOf(segment))) {
       return false;
     }
-    if (patience) return now - segment.committedAt < patience;
+    // Stop waits for nothing longer.
+    if (patience) return now - (ending ? segment.committedAt : arrivesAt(segment)) < patience;
     if (offlineSince === null) return now - waitsSince(segment) < RULES.LAST_WORDS_MS;
-    return now - offlineSince < RULES.OFFLINE_MS
+    return starting || now - offlineSince < RULES.OFFLINE_MS
       || now - segment.committedAt < RULES.PAUSE_MS;
   };
+
+  // The person waits for an answer, and the line is why: their words are not
+  // there yet, or the server has not taken the turn. Not when it has: a model
+  // that looks things up may take a minute. Nor for a sound that goes on: a noise
+  // is never sent off.
+  const waitsForLine = () => !starting && !muted && microphone && !speaking()
+    && (!!entry.posting || loose().some((s) => s.committedAt !== null && !s.final
+      && !s.aside && !s.echo && isLongEnough(s)));
+  const waitFor = () => (lineSince === null ? 0 : Math.min(now - lineSince, quietFor()));
 
   const isLongEnough = (segment) => hasWords(newWordsOf(segment))
     || (segment.endedAt ?? now) - segment.startedAt >= RULES.UNHEARD_SOUND_MS;
@@ -411,6 +532,12 @@ export function createEngine({
 
   const startNextEntry = () => {
     keepRecording();
+    // "Yes" over Loore's last words may still become the next entry's.
+    const clean = !!reply.finishedAt && !voice && !loose().some((s) => !s.final || s.aside);
+    command('passed', { entryId: entry.id, parentId: reply.id, clean });
+    promised = promised || !!reply.atStop;
+    passedAt = now;
+    heldSince = reply.askedAt;
     parentId = reply.id;
     lastReply = reply;
     reply = null;
@@ -443,15 +570,20 @@ export function createEngine({
     entry.owed = true;
   };
 
-  const interrupt = (segment) => {
+  // Loore is silent in the middle; the server learns how far it was heard.
+  const hush = ({ ended = false } = {}) => {
     const heard = charactersHeard(reply.text, reply.parts, position());
     command('silence');
     command('unfollow', { replyId: reply.id });
-    command('stop', { replyId: reply.id, heard });
+    command('stop', { replyId: reply.id, heard, ...(ended ? { ended } : {}) });
     reply.heard = heard;
+    startNextEntry();
+  };
+
+  const interrupt = (segment) => {
     const agreed = loose().filter((s) => s.aside && s.number < segment.number
       && s.endedAt !== null && segment.startedAt - s.endedAt < 2 * RULES.ANSWER_MS);
-    startNextEntry();
+    hush();
     agreed.forEach(join);
     join(segment);
   };
@@ -508,7 +640,9 @@ export function createEngine({
     } else if (echo) {
       segment.echo = true;
       if (segment.final) {
-        falseAlarm();
+        // One that was not sure did not make Loore quieter: there is nothing
+        // to learn from it.
+        if (segment.sure) falseAlarm();
         judgeStop(segment, false, true);
         entry.segments = entry.segments.filter((n) => n !== segment.number);
       }
@@ -534,7 +668,23 @@ export function createEngine({
 
   // ── The turn ───────────────────────────────────────────────────────────
 
-  const sendTurn = (silent = false) => {
+  // Stop, and nothing is unanswered: Loore's closing turn is asked for.
+  const sendStop = () => {
+    turns += 1;
+    const key = `${keyPrefix}${turns}`;
+    entry.posting = {
+      key, segments: [], words: new Map(), trouble: false, missing: false,
+    };
+    // A promised change is waited for as words are.
+    Object.assign(ending, { key, sentAt: now, isEmpty: !promised });
+    command('turn', {
+      key, text: '', parentId, replaces: null, silent: false, segments: [], missing: false,
+      pausedAt: quietSince(), final: true, promised, after: null,
+    });
+  };
+
+  const sendTurn = ({ silent = false, final = false } = {}) => {
+    const earlier = entry.posting;
     turns += 1;
     const key = `${keyPrefix}${turns}`;
     const numbers = [...entry.segments];
@@ -557,7 +707,8 @@ export function createEngine({
     entry.posting = {
       key, segments: numbers, words: entry.sentWords, trouble: false, missing,
     };
-    reply = newReply(key);
+    if (final) Object.assign(ending, { key, sentAt: now });
+    else reply = newReply(key, now);
     note = null;
     command('turn', {
       key,
@@ -568,59 +719,108 @@ export function createEngine({
       segments: numbers,
       missing,
       pausedAt: quietSince(),
+      ...(final ? { final, promised, after: earlier ? earlier.key : null } : {}),
     });
   };
 
-  const finish = () => {
-    // Also what was said last, when its words have not come in time.
-    const isLost = (s) => isMissing(s) || (!s.final && isLongEnough(s));
-    loose().filter((s) => isLost(s) && !s.aside && !s.echo).forEach(join);
-    // A turn is on its way: what was said since belongs under its entry, and
-    // waits for its answer. Not when the page closes: then nothing can be
-    // waited for, and one that is in trouble is taken for lost.
-    const { posting } = entry;
-    const waitsFor = posting && !(ending.closing && posting.trouble) ? posting : null;
-    const has = new Set([...entry.saved, ...(waitsFor ? waitsFor.segments : [])]);
-    const numbers = entry.segments.filter((n) => !has.has(n));
-    const worth = (text) => (hasWords(text) && !onlyHesitation(text) ? text : null);
-    const missing = numbers.some((n) => isLost(segments.get(n)));
-    // Its recording brings all the words of what was said until then.
-    const known = waitsFor && waitsFor.missing
-      ? new Map(waitsFor.segments.map((n) => [n, wordsBySegment(entry.segments).get(n)]))
-      : waitsFor && waitsFor.words;
-    if (entry.id !== null && !posting) keepRecording();
-    command('finish', {
-      reason: ending.reason,
-      message: ending.message || null,
-      text: worth(unknownWords(known || entry.savedWords)),
-      parentId: entry.id ?? parentId,
-      segments: numbers,
-      missing,
-      after: waitsFor ? waitsFor.key : null,
-      unsaved: worth(unknownWords(entry.savedWords)),
-    });
-    over = { reason: ending.reason, message: ending.message || null };
+  // ── The end ────────────────────────────────────────────────────────────
+
+  const isWorth = (text) => hasWords(text) && !onlyHesitation(text);
+  // Also what was said last, when its words have not come in time.
+  const isLost = (s) => isMissing(s) || (!s.final && isLongEnough(s));
+  const joinLost = () => loose().filter((s) => isLost(s) && !s.aside && !s.echo).forEach(join);
+
+  // There was a voice since the last answer, and no word of it came.
+  const isUnwritten = () => loose()
+    .filter((s) => !s.aside && !s.echo && !s.settled && s.startedAt >= passedAt
+      && !hasWords(s.text))
+    .reduce((ms, s) => ms + (s.endedAt ?? now) - s.startedAt, 0) >= RULES.UNWRITTEN_MS;
+  // Something may have been said that only the recording has: that, or not one
+  // turn was sent in all this time (a voice that hardly stands out from the
+  // room). It is never deleted: the recording is used as any other is.
+  const isUnheard = () => turns === 0 || isUnwritten();
+
+  const isOver = (how) => {
+    over = how;
     ending = null;
     voice = false;
   };
 
-  const endCall = (reason, message = null) => {
+  const finish = () => {
+    joinLost();
+    // The page closes while a turn is on its way: it arrives all the same,
+    // unless it is in trouble.
+    const { posting } = entry;
+    const known = posting && !posting.trouble ? posting : null;
+    const has = new Set([...entry.saved, ...(known ? known.segments : [])]);
+    const text = unknownWords(known ? known.words : entry.savedWords);
+    if (entry.id !== null && !posting) keepRecording();
+    const { reason, message = null, code = null } = ending;
+    command('finish', {
+      reason,
+      message,
+      code,
+      text: isWorth(text) ? text : null,
+      parentId: entry.id ?? parentId,
+      missing: entry.segments.some((n) => !has.has(n) && isLost(segments.get(n))),
+      unheard: isUnheard(),
+    });
+    isOver({ reason, message, code });
+  };
+
+  // The recording that runs along goes on alone: it holds everything since
+  // the last answer that was heard.
+  const goOnRecording = (why) => {
+    if (speaking()) hush({ ended: true });
+    else if (reply) dropReply();
+    command('over', {
+      reason: 'recording', why, parentId, ...(why === 'finalize' ? {} : { gaveWay: true }),
+    });
+    isOver({ reason: 'recording', why });
+  };
+
+  const endCall = (reason, { message = null, code = null } = {}) => {
     if (over || ending) return;
     if (speaking()) {
-      const heard = charactersHeard(reply.text, reply.parts, position());
-      command('silence');
-      command('unfollow', { replyId: reply.id });
-      command('stop', { replyId: reply.id, heard });
-      reply.heard = heard;
-      startNextEntry();
-    } else if (reply) {
-      // Its reply is written all the same, and stands in the thread.
+      hush({ ended: true });
+    } else if (reply && reason === 'leave') {
+      // It is written all the same, and stands in the thread.
       command('silence');
       if (reply.id !== null) command('unfollow', { replyId: reply.id });
-    }
-    ending = { reason, message, at: now };
+    } else if (reply) dropReply();
+    ending = { reason, message, code, at: now };
     if (voice) { voice = false; voiceEndedAt = now; }
   };
+
+  // Stop: one request, with all that was not answered yet; the server says
+  // whether it gets the usual reply, or Loore only closes the conversation.
+  // Without the words, or where some may be missing, the recording does it.
+  const answerStop = () => {
+    joinLost();
+    const isOpen = entry.id !== null || !!entry.posting;
+    const isSaid = isWorth(textOf(entry.segments));
+    // The transcription never said what it was: a short "yes", or nothing.
+    // Also over Loore's voice, which Stop may just have ended.
+    const isUnknown = loose().some((s) => (
+      !s.final && !s.aside && !s.echo && s.startedAt >= heldSince));
+    if (isUnknown || entry.segments.some((n) => isLost(segments.get(n)))
+        || (entry.posting && entry.posting.missing) || (isOpen && !isSaid)
+        || isUnwritten() || (turns === 0 && !isSaid)) {
+      goOnRecording('finalize');
+    } else if (isSaid) sendTurn({ final: true });
+    else sendStop();
+  };
+
+  const stopCall = (reason) => {
+    if (over || ending) return;
+    endCall(reason);
+    ending.stop = true;
+  };
+
+  // Whether Stop was pressed just as Loore began to speak (or a second time
+  // right after that).
+  const isForThisAnswer = () => speaking() && now - (stopAt ?? reply.soundAt ?? now)
+    < RULES.STOP_HEARD_MS;
 
   // ── What time decides ──────────────────────────────────────────────────
 
@@ -642,7 +842,7 @@ export function createEngine({
   // The segments whose sound is sent again before the next one.
   const soundAgain = () => {
     const nothing = { numbers: [], skip: 0, inside: false };
-    if (speaking() || offlineSince !== null || entry.nothing >= RULES.AGAIN_FOR_NOTHING
+    if (speaking() || offlineSince !== null || behind > RULES.BEHIND_MS || entry.nothing >= RULES.AGAIN_FOR_NOTHING
       || (entry.posting && entry.posting.missing)) return nothing;
     const words = wordsBySegment(entry.segments);
     const numbers = [];
@@ -652,6 +852,9 @@ export function createEngine({
       const s = segments.get(n);
       const joined = entry.segments.includes(n);
       if (s.closed || s.aside || s.echo || s.lost || s.unheard || s.settled) break;
+      // Kept until the start was answered: with its pauses it is longer than
+      // its sound, so nobody knows which words the last seconds of it hold.
+      if (s.kept) break;
       // Loore's own words were cut off its beginning.
       if (s.from && ownWords(s) !== s.text.trim()) break;
       if (joined || !s.final) {
@@ -678,7 +881,7 @@ export function createEngine({
       text: '', final: false, lost: false, closed: false, aside: false, echo: false,
       unheard: false, settled: false, from: null, fromCharacter: 0, spoken: null,
       again: again.numbers, skip: again.skip, inside: again.inside, stopped: false, fixed: null,
-      resent: false, sure, place: null,
+      resent: false, kept: starting, sure, place: null,
     };
     segments.set(current, segment);
     if (again.numbers.length) {
@@ -732,9 +935,14 @@ export function createEngine({
     }
   };
 
+  // Said, sent off and late, and only the service can say what it was.
+  const isComing = (s) => s.resent && s.committedAt !== null && !s.final && !s.aside && !s.echo
+    && !s.unheard && isLongEnough(s);
+
   // Loore's voice begins unless the person may be going on.
   const mayBegin = () => {
     if (voice && !isNoise()) return false;
+    if (loose().some(isComing)) return false;
     if (loose().some((s) => !entry.saved.includes(s.number)
         && isWaiting(s, RULES.NO_WORD_MS))) return false;
     const last = entry.segments[entry.segments.length - 1];
@@ -745,20 +953,76 @@ export function createEngine({
   const settle = () => {
     if (over) return;
 
+    // The answer that Stop let go on was heard, or what the person had said
+    // before Stop has ended it: now it is as after any Stop.
+    if (stopAt !== null && !speaking()) stopCall('stopped');
+
+    // The live time is used up with the answer that was just heard.
+    if (!ending && !reply && lastReply && lastReply.then) {
+      const { then } = lastReply;
+      lastReply.then = null;
+      if (then === 'close') endCall('close');
+      else goOnRecording('limit');
+      if (over) return;
+    }
+
     const open = segments.get(current);
     if (open && open.committedAt === null) {
-      const quiet = quietFor() >= RULES.COMMIT_MS && (!voice || hasWords(newWordsOf(open)));
+      // What is said before the server has answered stays in one piece: it is
+      // understood better as a whole, and nothing waits for it.
+      const quiet = !starting && quietFor() >= RULES.COMMIT_MS
+        && (!voice || hasWords(newWordsOf(open)));
       if (quiet || ending) commitSegment(open);
     }
 
+    if (ending && ending.isEmpty) {
+      // Nothing of theirs is on its way: they don't wait for a slow line.
+      if (now - ending.sentAt >= RULES.ENDING_MS) finish();
+      return;
+    }
+    if (ending && ending.key) {
+      if (entry.posting.trouble && now - ending.sentAt >= RULES.STOP_TROUBLE_MS) {
+        goOnRecording('finalize');
+      }
+      return;
+    }
     if (ending) {
       const waiting = loose().some((s) => (offlineSince === null
         ? !s.final : isWaiting(s, RULES.ENDING_MS)))
-        || (entry.posting && !entry.posting.trouble);
-      if (!waiting || now - ending.at >= RULES.ENDING_MS) finish();
+        || (!ending.stop && entry.posting && !entry.posting.trouble);
+      if (waiting && now - ending.at < RULES.ENDING_MS) return;
+      if (ending.stop) answerStop();
+      else finish();
       return;
     }
 
+    // The turn on its way is not waited for: the recording has all of it.
+    // But an answer the server is making already is heard: only the
+    // transcription is gone then.
+    const isGone = offlineSince !== null && !starting && !(reply && !entry.posting)
+      && now - offlineSince >= RULES.BEHIND_TOO_FAR_MS;
+    if (!speaking() && (behind >= RULES.BEHIND_TOO_FAR_MS || isGone
+      || waited >= RULES.WAIT_TOO_LONG_MS)) {
+      goOnRecording('slow');
+      return;
+    }
+    if (offlineSince !== null && !starting && now - offlineSince >= RULES.PLAIN_AFTER_MS) {
+      plain = plain || 'lost';
+    }
+    if (plain && !reply && !(entry.posting && !entry.posting.trouble)) {
+      goOnRecording(plain);
+      return;
+    }
+
+    // Words that came late and not in time: before Loore answers what it does
+    // not know in full, the recording has to say it.
+    if (reply && !reply.begun) {
+      const tooLate = loose().filter((s) => isComing(s) && !isWaiting(s));
+      if (tooLate.length) {
+        tooLate.forEach(join);
+        dropReply();
+      }
+    }
     if (reply && !reply.begun && reply.loaded && mayBegin()) {
       reply.begun = true;
       reply.begunAt = now;
@@ -798,7 +1062,7 @@ export function createEngine({
     }
 
     const heardAll = !loose().some((s) => !s.aside && !s.echo && isWaiting(s));
-    if (!reply && !entry.posting && heardAll) {
+    if (!reply && !entry.posting && heardAll && !starting) {
       const lost = loose().some((s) => isMissing(s) && !s.unheard && s.committedAt !== null);
       const text = textOf(entry.segments);
       const usual = endsSentence(text) ? RULES.SENTENCE_PAUSE_MS : RULES.PAUSE_MS;
@@ -808,15 +1072,16 @@ export function createEngine({
         sendTurn();
       } else if (entry.listening && !entry.silentSent && !muted && microphone
           && quietFor() >= RULES.SILENT_MS) {
-        sendTurn(true);
+        sendTurn({ silent: true });
       }
     }
 
-    // Without the transcription there are no words, but somebody speaks.
-    if (voice && offlineSince !== null) lastActivity = now;
+    // Without the transcription, or before it has the sound, there are no words,
+    // but somebody speaks.
+    if (voice && (offlineSince !== null || behind > RULES.BEHIND_MS)) lastActivity = now;
     const busy = entry.posting ? !entry.posting.trouble : !!reply;
     if (!busy && now - lastActivity >= RULES.NOBODY_SPOKE_MS) {
-      endCall('quiet');
+      stopCall('quiet');
       settle();
     }
   };
@@ -832,6 +1097,7 @@ export function createEngine({
     entry.posting = null;
     numbers.forEach((n) => { segments.get(n).unheard = false; });
     if (!text) return;
+    lastActivity = now;
     // Its words from the recording, for all of its segments: what the
     // transcription still says of them would double them. So would the segment
     // after them, when their sound was sent again with it: *fixed* is what
@@ -896,12 +1162,15 @@ export function createEngine({
         if (wordless >= RULES.WORDLESS) falseAlarm();
       }
       // Its recording is on its way to be transcribed: that brings them.
-      if (entry.posting && entry.posting.missing
-        && entry.posting.segments.includes(number)) return;
+      if (entry.posting && entry.posting.missing && entry.posting.segments.includes(number)) {
+        if (gained > before) lastActivity = now;
+        return;
+      }
       judge(segment);
     },
-    offline() {
-      if (offlineSince !== null) return;
+    offline({ starting: isStarting = false }) {
+      if (offlineSince !== null && !starting) return;
+      starting = isStarting;
       offlineSince = lastOffline && now - lastOffline.until < RULES.BACK_MS
         ? lastOffline.since : now;
     },
@@ -909,9 +1178,12 @@ export function createEngine({
       if (offlineSince === null) return;
       lastOffline = { since: offlineSince, until: now };
       offlineSince = null;
+      starting = false;
       // The kept sound is on its way: its words may take as long as ever.
       loose().filter((s) => !s.final && s.committedAt !== null)
         .forEach((s) => { Object.assign(s, { committedAt: now, resent: true }); });
+      const open = segments.get(current);
+      if (open && open.kept) open.resent = true;
     },
     microphone({ ok, blocked: refused = null }) {
       microphone = !!ok;
@@ -932,12 +1204,26 @@ export function createEngine({
       // The eight seconds of silence count from here.
       voiceEndedAt = now;
     },
-    answered({ key, entryId, replyId, text }) {
+    answered({
+      key, entryId, replyId, text, then = null, closing = false, aloud = false, code = null,
+    }) {
       if (!entry.posting || entry.posting.key !== key) return;
+      if (ending && ending.key === key) {
+        if (entryId) entrySaved({ entryId });
+        keepRecording();
+        const why = ending.reason;
+        let how = { reason: 'answered', replyId, entryId: entryId || null };
+        if (!replyId) how = { reason: why, entryId: entryId || null, ...(code ? { code } : {}) };
+        else if (closing) how = { ...how, closing, aloud, why };
+        command('over', how);
+        isOver(how);
+        return;
+      }
       entrySaved({ entryId, text });
       if (reply && reply.key === key) {
         reply.id = replyId;
-        if (!ending) command('follow', { replyId });
+        reply.then = then;
+        command('follow', { replyId });
       } else {
         // Dropped while the turn was on its way.
         command('stop', { replyId, heard: 0 });
@@ -949,15 +1235,43 @@ export function createEngine({
     taken({ key }) {
       if (entry.posting && entry.posting.key === key) entry.posting.trouble = false;
     },
-    refused({ key, message, ends, entryId = null }) {
+    refused({
+      key, message, code = null, ends, entryId = null,
+    }) {
       if (!entry.posting || entry.posting.key !== key) return;
       if (entryId !== null) entrySaved({ entryId });
       else entry.posting = null;
       if (reply && reply.key === key) reply = null;
-      if (ends) endCall('refused', message);
-      else note = message;
+      if (ending && ending.isEmpty) {
+        finish();
+        return;
+      }
+      if (ending && ending.key === key) {
+        if (entryId === null && entry.segments.length) {
+          goOnRecording('finalize');
+          return;
+        }
+        keepRecording();
+        const how = {
+          reason: 'refused', message, code, entryId,
+        };
+        command('over', how);
+        isOver(how);
+      } else if (!ends) {
+        note = message;
+      } else if (entryId === null) {
+        // Nothing of it is saved but in the recording, and with that the
+        // usual Stop asks again.
+        goOnRecording(code === 'live_over' ? 'limit' : 'lost');
+      } else {
+        endCall('refused', { message, code });
+      }
     },
-    text(event) { if (isCurrent(event)) reply.text = event.text || ''; },
+    text(event) {
+      if (!isCurrent(event)) return;
+      reply.text = event.text || '';
+      reply.atStop = reply.atStop || !!event.atStop;
+    },
     part(event) {
       if (!isCurrent(event) || reply.parts[event.index]) return;
       reply.parts[event.index] = {
@@ -971,9 +1285,11 @@ export function createEngine({
       reply = null;
       entry.unused += 1;
       entry.listening = true;
+      if (event.untilStop) goOnRecording('until-stop');
     },
     done(event) {
       if (!isCurrent(event)) return;
+      reply.atStop = reply.atStop || !!event.atStop;
       if (event.text) reply.text = event.text;
       reply.done = true;
       if (event.speech === false) reply.error = SILENT_REPLY_TEXT;
@@ -1002,15 +1318,47 @@ export function createEngine({
       reply.played = Math.max(reply.played, event.index + 1);
       finishReply();
     },
-    end({ reason = 'person', message = null }) { endCall(reason, message); },
+    stop() {
+      if (over || ending) return;
+      if (!isForThisAnswer()) {
+        stopCall('stopped');
+      } else if (stopAt === null) {
+        stopAt = now;
+        events.silence({});
+        command('deaf');
+      }
+    },
+    plain({ why, atOnce = false }) {
+      plain = why;
+      if (!atOnce || ending) return;
+      // Nothing is recorded any more: the answer can't be heard to its end.
+      if (stopAt !== null) stopCall('stopped');
+      else goOnRecording(why);
+    },
     leave() {
-      if (over) return;
+      // The request that answers Stop outlives the page.
+      if (ending && ending.key) {
+        isOver({ reason: 'leave' });
+        command('over', { reason: 'leave' });
+        return;
+      }
       endCall('leave');
       ending.reason = 'leave';
-      ending.closing = true;
       finish();
     },
-    tick({ dip: quiet = 0 }) { dip = quiet; },
+    tick({ dip: quiet = 0, behind: late = 0 }) {
+      dip = quiet;
+      behind = late;
+      if (speaking() || entry.listening) waited = 0;
+      else if (tickedAt !== null && waitFor() >= RULES.WAIT_USUAL_MS) waited += now - tickedAt;
+      tickedAt = now;
+      if (behind <= RULES.BEHIND_MS) return;
+      behindAt = now;
+      // Their words come one after another, with gaps: only the service can
+      // say which is the last one.
+      loose().filter((s) => s.committedAt !== null && !s.final)
+        .forEach((s) => { s.resent = true; });
+    },
   };
 
   const handle = (event) => {
@@ -1018,9 +1366,14 @@ export function createEngine({
     now = clock();
     if (!events[event.type]) return out;
     if (over) {
-      // The last turn's answer, after the call: its recording can go, and
-      // the thread is known.
-      if (entry.posting && entry.posting.key === event.key && event.entryId) {
+      // The answer to a turn that was on its way. The recording goes on with
+      // its entry, so nobody hears it.
+      if (!entry.posting || entry.posting.key !== event.key) return out;
+      if (over.reason === 'recording') {
+        entry.posting = null;
+        if (event.replyId) command('stop', { replyId: event.replyId, heard: 0 });
+      } else if (event.entryId) {
+        // Its own recording can go, and the thread is known.
         entrySaved(event);
         if (reply) reply.id = event.replyId ?? null;
         keepRecording();
@@ -1029,6 +1382,8 @@ export function createEngine({
     }
     events[event.type](event);
     settle();
+    if (!waitsForLine()) lineSince = null;
+    else if (lineSince === null) lineSince = now;
     return out;
   };
 
@@ -1051,9 +1406,11 @@ export function createEngine({
   const state = () => {
     if (over) return 'ended';
     if (ending) return 'ending';
+    if (stopAt !== null) return 'speaking';
     if (!microphone) return 'no-microphone';
-    if ((offlineSince !== null && now - offlineSince >= RULES.RECONNECTING_AFTER_MS)
-        || (entry.posting && entry.posting.trouble)) return 'reconnecting';
+    if ((offlineSince !== null && !starting && now - offlineSince >= RULES.RECONNECTING_AFTER_MS)
+        || (entry.posting && entry.posting.trouble) || behind >= RULES.BEHIND_SAID_MS
+        || waitFor() >= RULES.WAIT_SAID_MS) return 'reconnecting';
     if (muted) return 'muted';
     if (speaking()) return 'speaking';
     return isThinking() ? 'thinking' : 'listening';
@@ -1079,14 +1436,12 @@ export function createEngine({
         ? sentenceOf(reply, charactersHeard(reply.text, reply.parts, position())) : said,
       note,
       over,
+      // Stop was pressed: the microphone is off, and this is the last answer.
+      ...(stopAt !== null && speaking() ? { last: true } : {}),
       // Where the thread opens: the newest node this call made.
       node: (reply && reply.id) ?? entry.id ?? (lastReply ? lastReply.id : null),
     };
   };
 
-  // Whether there are words that only the recording has.
-  const hasUnheard = () => !over && ((offlineSince !== null && voice)
-    || loose().some((s) => !s.aside && !s.echo && isMissing(s)));
-
-  return { handle, view, hasUnheard };
+  return { handle, view };
 }

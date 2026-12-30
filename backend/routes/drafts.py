@@ -8,6 +8,7 @@ from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
 from backend.utils.proposals import PROPOSAL_TOOLS
+from backend.utils import call_recording
 import uuid
 import pathlib
 import os
@@ -18,6 +19,7 @@ from backend.utils.audio_storage import (
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
+from backend.utils.live_call_closing import remembered_place
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
     NOT_ANNOUNCED_TEXT,
@@ -38,7 +40,7 @@ from backend.utils.webm_utils import (
     chunk_is_init_bearing, persist_init_segment,
 )
 from backend.utils.streaming_session import (
-    draft_user_node_id, not_live_clause, release_session, session_is_live,
+    not_live_clause, release_session, session_is_live,
     stamp_session_alive,
 )
 
@@ -481,6 +483,11 @@ def get_interrupted_drafts():
         ).count()
         if chunk_count == 0:
             continue
+        # All of it was said in a live conversation and is answered there
+        # (utils/call_recording): nothing was interrupted.
+        if not call_recording.holds_sound(draft):
+            call_recording.forget_if_old(draft)
+            continue
 
         stored_count = NodeTranscriptChunk.query.filter_by(
             session_id=draft.session_id,
@@ -808,7 +815,7 @@ def init_streaming():
     device_key = data.get("device_key")
     if device_key is not None and not valid_device_key(device_key):
         return jsonify({"error": "Invalid device_key"}), 400
-    parent_id = data.get("parent_id")
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     err = _live_parent_error(parent_id)
     if err is not None:
         return err
@@ -1114,6 +1121,11 @@ def upload_streaming_chunk(session_id):
       to 'audio/webm' for backward compatibility with pre-MP4 frontends.
     - device_key: optional, the recording device's key (#388); 409
       session_taken_over when another device continued the session.
+    - store_only: optional, "1" while a live conversation goes on
+      (utils/call_recording): its words are written down live, so the
+      chunk is kept and nothing is transcribed. Whatever is still stored
+      is transcribed with the first chunk sent without it, or by the
+      finalize.
 
     Limits on one recording (utils/recording_limits; a recording of four
     hours reaches MAX_STREAMING_CHUNKS, and the apps then stop and finalize
@@ -1202,7 +1214,7 @@ def upload_streaming_chunk(session_id):
         return jsonify({"error": "Invalid chunk_index"}), 400
     if chunk_index < 0:
         return jsonify({"error": "Invalid chunk_index"}), 400
-    if chunk_index >= recording_limits.MAX_STREAMING_CHUNKS:
+    if not call_recording.has_room(session_id, chunk_index + 1):
         return _limit_response(_CHUNK_INDEX_OUT_OF_RANGE)
     # Once finalizing, a recording takes only the chunks it announced.
     if (draft.streaming_status == "finalizing"
@@ -1413,10 +1425,21 @@ def upload_streaming_chunk(session_id):
         _discard_staged(staged)
         return too_large
 
+    # A chunk that arrives after a live conversation has let go of it
+    # (utils/call_recording): only its stream header is still needed.
+    is_answered = (existing_chunk is not None
+                   and existing_chunk.error == call_recording.LET_GO)
+    if is_answered:
+        _discard_staged([staged.pop()])
+
     encrypted_path = _move_staged(staged)
     if session_mime:
         draft.streaming_mime_type = session_mime
 
+    if is_answered:
+        existing_chunk.status = 'completed'
+        db.session.commit()
+        return _chunk_already_uploaded(chunk_index, existing_chunk)
     if existing_chunk:
         # Update existing chunk if it failed before
         existing_chunk.status = 'stored'
@@ -1444,6 +1467,8 @@ def upload_streaming_chunk(session_id):
                 session_id=session_id, chunk_index=chunk_index).first()
             if existing_chunk is None:
                 raise
+            if existing_chunk.error == call_recording.LET_GO:
+                pathlib.Path(encrypted_path).unlink(missing_ok=True)
             return _chunk_already_uploaded(chunk_index, existing_chunk)
 
     # Check if we have enough stored chunks for a batch (20 × 15s = 5min)
@@ -1457,7 +1482,9 @@ def upload_streaming_chunk(session_id):
     from backend.utils.recording_ai_usage import (
         draft_may_transcribe, mark_chunks_not_transcribed,
     )
-    if len(stored_chunks) >= BATCH_SIZE and not draft_may_transcribe(draft):
+    if request.form.get("store_only") == "1":
+        pass
+    elif len(stored_chunks) >= BATCH_SIZE and not draft_may_transcribe(draft):
         # No AI means no AI (#665): the entry this recording becomes no
         # longer lets AI read it (a Voice turn whose thread was set to
         # None meanwhile). The chunks stay stored with their audio and are
@@ -1522,6 +1549,9 @@ def finalize_streaming(session_id):
         "device_key": "..."  // optional, the recording device (#388)
         "label": "Voice",  // optional
         "parent_id": 123,  // optional, the thread a Voice turn continues
+        "gave_way": true,  // optional: it ran along with a live
+                        // conversation that was over before Stop, and the
+                        // page has said that Loore answers after Stop
         "model": "..."  // optional, a new Voice thread's model; a turn
                         // that continues a thread runs on the thread's
                         // (voice_turn_model, #784)
@@ -1553,7 +1583,8 @@ def finalize_streaming(session_id):
     err = _recording_label_error(label)
     if err is not None:
         return err
-    parent_id = data.get("parent_id")  # thread parent for LLM chain
+    # thread parent for LLM chain
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     err = _live_parent_error(parent_id)
     if err is not None:
         return err
@@ -1578,8 +1609,9 @@ def finalize_streaming(session_id):
         return jsonify({"error": "Missing total_chunks"}), 400
     # A count no recording can have would keep the finalize task waiting
     # for chunks that never come (utils/recording_limits).
-    from backend.utils.recording_limits import MAX_STREAMING_CHUNKS, int_in_range
-    if int_in_range(total_chunks, 0, MAX_STREAMING_CHUNKS) is None:
+    from backend.utils.recording_limits import int_in_range
+    if (int_in_range(total_chunks, 0, call_recording.MAX_CHUNKS) is None
+            or not call_recording.has_room(session_id, total_chunks)):
         return jsonify({"error": "Invalid total_chunks"}), 400
 
     draft_id = draft.id
@@ -1625,6 +1657,7 @@ def finalize_streaming(session_id):
         # request: hand it the app the user is talking from.
         client=request_client(),
         entry=entry,
+        **({"gave_way": True} if data.get("gave_way") is True else {}),
     )
 
     # Log chunk status at time of finalize request
@@ -1739,7 +1772,11 @@ def get_streaming_status(session_id):
     ).first()
 
     if not draft:
-        return jsonify({"error": "Streaming session not found"}), 404
+        # The stream that told a page of its reply removes the row, also
+        # when the page was offline and never heard it.
+        return jsonify({"error": "Streaming session not found",
+                        **call_recording.saved_as(session_id,
+                                                  current_user.id)}), 404
 
     # Get all chunks
     chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(
@@ -1748,13 +1785,16 @@ def get_streaming_status(session_id):
 
     chunk_statuses = [{
         "chunk_index": c.chunk_index,
-        "status": c.status,
+        "status": 'completed' if c.error == call_recording.LET_GO
+        else c.status,
         "text": c.get_text() if c.status == 'completed' else None,
-        "error": c.error if c.status == 'failed' else None
+        "error": c.error if c.status == 'failed'
+        and c.error != call_recording.LET_GO else None
     } for c in chunks]
 
-    completed_count = sum(1 for c in chunks if c.status == 'completed')
-    failed_count = sum(1 for c in chunks if c.status == 'failed')
+    completed_count = sum(1 for c in chunk_statuses
+                          if c["status"] == 'completed')
+    failed_count = sum(1 for c in chunk_statuses if c["status"] == 'failed')
     pending_count = sum(1 for c in chunks if c.status in ('stored', 'processing', 'pending'))
 
     # Auto-complete interrupted recordings: if all chunks are done
@@ -1784,16 +1824,16 @@ def get_streaming_status(session_id):
         "content": draft.get_content(),
         "live": live,
     }
-    if draft.llm_node_id:
-        status_data["llm_node_id"] = draft.llm_node_id
-        user_node_id = draft_user_node_id(draft)
-        if user_node_id:
-            status_data["user_node_id"] = user_node_id
+    status_data.update(call_recording.stop_fields(draft))
     # Same field the SSE all_complete event carries: the frontend's polling
     # fallback (iOS drops SSE when backgrounded) needs it too, or it treats
     # a skipped reply as "no server-side chain" and saves the entry again.
-    if draft.streaming_warning:
+    if (draft.streaming_warning
+            and draft.streaming_warning != call_recording.CLOSED_QUIETLY):
         status_data["warning"] = draft.streaming_warning
+        entry_id = call_recording.refused_entry(draft)
+        if entry_id:
+            status_data["user_node_id"] = entry_id
         # A reply skipped for a refusal (#648, #651): Voice says it.
         from backend.utils.voice_refusals import skipped_reply_code
         code = skipped_reply_code(draft.streaming_warning)

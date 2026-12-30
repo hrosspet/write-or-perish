@@ -9,6 +9,8 @@ import { base64Of, joined } from './pcm';
 const RATE = 24000;
 // Between a sound that is sent again and the new one.
 const PAUSE = RATE / 10;
+// Of the live sound: two for a sample, and base64 makes four of three.
+const BYTES_A_MS = (RATE * 2 * 4) / 3 / 1000;
 // The service takes no less than 0.1 s.
 const SHORTEST = RATE / 10;
 
@@ -16,14 +18,25 @@ const SHORTEST = RATE / 10;
 // The last words take 0.3 to 0.8 s; without them for this long the
 // connection is taken for dead although nothing says so.
 export const NO_ANSWER_MS = 6000;
+// Sound that has not arrived for this long, on a line that was good until then:
+// a second connection finds out whether the first one is dead. On a slow line
+// it waits for as long as NO_ANSWER_MS.
+export const DOUBT_MS = 2500;
+const GOOD_LAG_MS = 500;
+// Bytes that wait in the page: fewer (a quarter of a second of sound) are there
+// for a moment at every sending, and are taken over also for a dead connection.
+const FEW_BYTES = 250 * BYTES_A_MS;
+// So long after a segment has arrived late, what is said after it is taken to be
+// late, too: a stall may be over.
+const LAG_HOLDS_MS = 5000;
 // So often a segment is sent to a service that takes it and says nothing;
 // then its words come from the recording.
 export const UNANSWERED = 2;
 export const OPEN_TIMEOUT_MS = 10000;
 // A session ends after 60 minutes: a new one is opened before, in silence.
 export const RENEW_AFTER_MS = 50 * 60 * 1000;
-// A secret opens connections for five minutes. The server gives eight in an
-// hour, so one is used again: until it is this old, or this many
+// A secret opens connections for five minutes. The server gives only so many
+// in an hour, so one is used again: until it is this old, or this many
 // connections with it did not open.
 export const SECRET_LASTS_MS = 4 * 60 * 1000;
 export const SECRET_TRIES = 3;
@@ -33,23 +46,34 @@ export const RETRY_MS = [0, 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000];
 const GOOD_AFTER_MS = 30 * 1000;
 
 /**
- *   getSecret()                 resolves to {value, url}
- *   secret                      the one that came with the start
+ *   ready                       a promise: before it nothing is opened, and
+ *                               the sound is kept
+ *   getSecret()                 resolves to {value, url, since}: since when
+ *                               it is known, when that was not now
  *   onWords({segment, text, final, lost})  lost: the service gave up on it
- *   onOffline(), onOnline()
+ *   onOffline(), onOnline()     onOnline also when the first one is open
  */
 export function createTranscriber({
-  getSecret, secret = null, onWords, onOffline, onOnline,
+  getSecret, onWords, onOffline, onOnline, ready = null,
   clock = () => Date.now(), Socket = window.WebSocket,
 }) {
   let socket = null; // the one in use
   let opening = null; // the one being opened
   let openedAt = 0;
+  let isReady = !ready;
+  let isFirst = true;
   let isOffline = false;
   let failures = 0;
   let timer = null;
   let closed = false;
-  let kept = secret ? { ...secret, since: clock(), failed: 0 } : null;
+  let kept = null;
+
+  // Signs that the connection lives, however slow it is: a message, or sound
+  // that has left the page.
+  let aliveAt = 0;
+  let unsent = 0; // bytes
+  let lag = 0; // how long the last segment took to arrive
+  let lagAt = 0;
 
   let current = 1;
   let segments = []; // those without their final words, in order
@@ -62,7 +86,7 @@ export function createTranscriber({
     if (!segment) {
       segment = {
         number: current, sound: [], samples: 0, itemId: null, text: '', shown: '',
-        committed: false, committedAt: null, unanswered: 0,
+        committed: false, committedAt: null, sentAt: 0, arrived: false, unanswered: 0,
       };
       segments.push(segment);
     }
@@ -82,14 +106,30 @@ export function createTranscriber({
 
   const sendCommit = (segment) => {
     if (segment.samples < SHORTEST) sendSound(new Int16Array(SHORTEST - segment.samples));
+    segment.sentAt = now();
+    segment.committedAt = segment.sentAt;
     send({ type: 'input_audio_buffer.commit' });
-    segment.committedAt = now();
   };
 
   const finished = (segment, text, lost = false) => {
     segments = segments.filter((s) => s !== segment);
     onWords({ segment: segment.number, text, final: true, lost });
   };
+
+  // What was kept is sent at once, and understood one after another, about
+  // four times as fast as it was spoken: those that wait for their turn, and
+  // the rest of this one, are not late while words come.
+  const goesOn = (segment) => {
+    segments.forEach((s) => {
+      if (s.number >= segment.number && s.committedAt !== null) s.committedAt = now();
+    });
+  };
+
+  // Sent, and never answered: after some times the recording has to say it.
+  const giveUpOn = (late) => late.forEach((s) => {
+    s.unanswered += 1;
+    if (s.unanswered >= UNANSWERED) finished(s, s.shown.trim(), true);
+  });
 
   // The service names a segment by its own id, in the order they were sent.
   const segmentOf = (itemId) => {
@@ -104,11 +144,20 @@ export function createTranscriber({
     let message;
     try { message = JSON.parse(data); } catch (e) { return; }
     const type = message.type || '';
+    aliveAt = now();
     if (type === 'input_audio_buffer.committed') {
-      segmentOf(message.item_id);
+      // All of its sound has arrived: only from now on can its words be late.
+      const segment = segmentOf(message.item_id);
+      if (segment && segment.committedAt !== null) {
+        lag = now() - segment.sentAt;
+        lagAt = now();
+        segment.committedAt = now();
+        segment.arrived = true;
+      }
     } else if (type.endsWith('input_audio_transcription.delta')) {
       const segment = segmentOf(message.item_id);
       if (!segment) return;
+      goesOn(segment);
       segment.text += message.delta || '';
       // Sent again after a break, a segment's words begin anew: what was
       // understood before stays until there is more.
@@ -120,7 +169,9 @@ export function createTranscriber({
       }
     } else if (type.endsWith('input_audio_transcription.completed')) {
       const segment = segmentOf(message.item_id);
-      if (segment) finished(segment, (message.transcript || '').trim());
+      if (!segment) return;
+      goesOn(segment);
+      finished(segment, (message.transcript || '').trim());
     } else if (type.endsWith('input_audio_transcription.failed')) {
       const segment = segmentOf(message.item_id);
       if (segment) finished(segment, segment.shown.trim(), true);
@@ -156,16 +207,19 @@ export function createTranscriber({
     socket = next;
     opening = null;
     openedAt = now();
+    aliveAt = now();
+    unsent = 0;
+    lag = 0;
     segments.forEach((segment) => {
       segment.itemId = null;
+      segment.arrived = false;
       segment.text = '';
       sendSound(joined(segment.sound));
       if (segment.committed) sendCommit(segment);
     });
-    if (isOffline) {
-      isOffline = false;
-      onOnline();
-    }
+    if (isFirst || isOffline) onOnline();
+    isFirst = false;
+    isOffline = false;
   };
 
   const retry = () => {
@@ -186,9 +240,11 @@ export function createTranscriber({
     retry();
   };
 
-  async function connect() {
-    if (closed || opening) return;
-    const attempt = { cancelled: false };
+  // *isDoubted*: the connection there is may be dead. A new one gets through
+  // only if it is: on a slow line both are slow, and the old one shows it.
+  async function connect({ isDoubted = false } = {}) {
+    if (closed || opening || !isReady) return;
+    const attempt = { cancelled: false, since: now() };
     opening = attempt;
     const giveUp = () => {
       if (opening !== attempt) return;
@@ -200,6 +256,8 @@ export function createTranscriber({
       if (!socket) {
         goOffline();
         retry();
+      } else if (isDoubted) {
+        if (aliveAt < attempt.since) broken();
       } else {
         // The new one for the old: tried again in a minute.
         openedAt = now() - RENEW_AFTER_MS + 60000;
@@ -209,7 +267,7 @@ export function createTranscriber({
     try {
       if (!kept || kept.failed >= SECRET_TRIES || now() - kept.since > SECRET_LASTS_MS) {
         const since = now();
-        kept = { ...await getSecret(), since, failed: 0 };
+        kept = { since, ...await getSecret(), failed: 0 };
       }
       if (attempt.cancelled || closed) return;
       const key = kept;
@@ -223,6 +281,12 @@ export function createTranscriber({
         if (/"type"\s*:\s*"error"/.test(event.data)) { giveUp(); return; }
         clearTimeout(attempt.timer);
         key.failed = 0;
+        if (isDoubted && socket && aliveAt >= attempt.since) {
+          opening = null;
+          drop(next);
+          return;
+        }
+        if (isDoubted) giveUpOn(segments.filter((s) => s.committedAt !== null && !s.arrived));
         next.onmessage = (message) => onMessage(message.data);
         next.onerror = null;
         next.onclose = () => { if (socket === next) { socket = null; broken(); } };
@@ -237,6 +301,10 @@ export function createTranscriber({
 
   const isOpen = () => !!socket && socket.readyState === 1;
 
+  // Those that have not arrived, on a connection that gives no sign of life.
+  const isLost = (ms) => segments.filter((s) => s.committedAt !== null && !s.arrived
+    && now() - Math.max(s.committedAt, aliveAt) > ms);
+
   // The browser says the network is gone or back: no need to wait for the
   // connection to notice.
   const networkLost = () => { if (socket) broken(); };
@@ -249,7 +317,8 @@ export function createTranscriber({
   window.addEventListener('offline', networkLost);
   window.addEventListener('online', networkBack);
 
-  connect();
+  if (ready) ready.then(() => { isReady = true; connect(); }, () => {});
+  else connect();
 
   return {
     // Before the current segment's own sound: *samples*, sent before already,
@@ -282,19 +351,33 @@ export function createTranscriber({
     // Called several times a second.
     tick() {
       if (closed) return;
-      const late = segments.filter((s) => s.committedAt !== null
-        && now() - s.committedAt > NO_ANSWER_MS);
+      const left = isOpen() ? socket.bufferedAmount || 0 : 0;
+      if (unsent > FEW_BYTES && left < unsent) aliveAt = now();
+      unsent = left;
+      const isLate = (s) => s.committedAt !== null && now() - s.committedAt > NO_ANSWER_MS;
+      // One that has not arrived is not late; the connection may be dead.
+      const isSlow = lag > GOOD_LAG_MS || unsent > FEW_BYTES;
+      const patience = isSlow ? NO_ANSWER_MS : DOUBT_MS;
+      if (isOpen() && !opening && isLost(patience).length) connect({ isDoubted: true });
+      const late = segments.filter((s) => isLate(s) && s.arrived);
       if (isOpen() && late.length) {
         segments.forEach((s) => { s.committedAt = null; });
         broken();
-        late.forEach((s) => {
-          s.unanswered += 1;
-          if (s.unanswered >= UNANSWERED) finished(s, s.shown.trim(), true);
-        });
+        giveUpOn(late);
       } else if (isOpen() && !opening && !segments.length
           && now() - openedAt > RENEW_AFTER_MS) {
         connect();
       }
+    },
+    // How far the sound is behind, in ms: what has not left the page, the wait
+    // of a segment that has not arrived, and while more is said after one, the
+    // time that one took. (The browser and the system hold some seconds of
+    // sound that the first can't show.)
+    behind() {
+      if (!isOpen()) return 0;
+      const sent = segments.find((s) => s.committedAt !== null && !s.arrived);
+      const goesOnNow = segments.some((s) => !s.committed) && now() - lagAt < LAG_HOLDS_MS;
+      return Math.max(unsent / BYTES_A_MS, sent ? now() - sent.sentAt : 0, goesOnNow ? lag : 0);
     },
     // The seconds of sound sent since the last time this was asked.
     takeSeconds() {

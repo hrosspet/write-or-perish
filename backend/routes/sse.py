@@ -12,7 +12,7 @@ from backend.models import Node, UserProfile, NodeTranscriptChunk, TTSChunk, Dra
 from backend.extensions import db
 from backend.utils import open_streams
 from backend.utils.streaming_session import (
-    draft_user_node_id, stamp_session_alive,
+    stamp_session_alive,
 )
 import json
 import time
@@ -574,7 +574,12 @@ def draft_transcription_stream(session_id):
                         "content": current_draft.get_content(),
                         "draft_id": current_draft.id,
                     }
-                    if current_draft.streaming_warning:
+                    from backend.utils.call_recording import (
+                        CLOSED_QUIETLY, refused_entry, stop_fields,
+                        waits_for_sound)
+                    if (current_draft.streaming_warning
+                            and current_draft.streaming_warning
+                            != CLOSED_QUIETLY):
                         # Carry user-facing warning to the frontend so it
                         # can render a toast even when no LLM follow-up
                         # was dispatched (e.g. misconfigured placeholder,
@@ -591,13 +596,13 @@ def draft_transcription_stream(session_id):
                             current_draft.streaming_warning)
                         if warning_code:
                             complete_data["warning_code"] = warning_code
-                    if current_draft.llm_node_id:
-                        complete_data["llm_node_id"] = current_draft.llm_node_id
-                        user_node_id = draft_user_node_id(current_draft)
-                        if user_node_id:
-                            complete_data["user_node_id"] = user_node_id
-                    if (current_draft.llm_node_id
-                            or current_draft.streaming_warning):
+                    complete_data.update(stop_fields(current_draft))
+                    entry_id = refused_entry(current_draft)
+                    if entry_id:
+                        complete_data["user_node_id"] = entry_id
+                    if ((current_draft.llm_node_id
+                            or current_draft.streaming_warning)
+                            and not waits_for_sound(current_draft)):
                         # Node already exists — draft only lingered for this
                         # event. Left behind, a warning draft would come
                         # back as a restorable draft and save twice (#341).
