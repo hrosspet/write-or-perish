@@ -3,8 +3,9 @@ import Observation
 
 /// Loore's spoken reply for the conversation's own line (`CallLine`), so that Loore's voice
 /// looks the same everywhere (Peter, 30 December 2026). The app's usual player says it, and
-/// its sound is not led through here: each piece of the speech is read a second time, and
-/// the line takes from it what the player says at this moment. The rules are the web's.
+/// its sound is not led through here: a piece of the speech is read a second time once the
+/// player has all of it, and the line takes from it what the player says at this moment.
+/// The rules are the web's.
 @MainActor
 @Observable
 final class ReplyLine {
@@ -20,8 +21,13 @@ final class ReplyLine {
         /// The pieces of the reply; more may come.
         var urls: [URL]
         var current: Int
+        /// The current piece may be read: the player has all of it and needs nothing more now,
+        /// and somebody looks.
+        var mayRead: Bool
         /// It sounds, or has.
         var hasBegun: Bool
+        /// It sounds now: not paused, and not loading.
+        var isHeard: Bool
         /// Its last word was said.
         var isOver: Bool
     }
@@ -29,8 +35,10 @@ final class ReplyLine {
     // INTRODUCED HEURISTICS (the web's). After the last word the line stays until what was
     // said has left the page.
     static let rests = 3000.0
-    /// So long after the first sound the line rests though nothing could be read yet.
+    /// So long the line rests while the first piece is said and isn't read yet; and a later one,
+    /// which on a slow line may never be here as a whole before it ends.
     static let firstWait = 700.0
+    static let laterWait = 3000.0
     /// The player says that it plays, and its time stands still for this long: it loads.
     static let stuck = 200.0
 
@@ -45,10 +53,13 @@ final class ReplyLine {
     @ObservationIgnored private let read: (URL) async -> SpeechPoints?
     @ObservationIgnored private var pieces: [URL: SpeechPoints] = [:]
     @ObservationIgnored private var failed: Set<URL> = []
-    @ObservationIgnored private var isReading = false
+    @ObservationIgnored private var reading: (url: URL, task: Task<Void, Never>)?
     @ObservationIgnored private var moment: Moment?
-    @ObservationIgnored private var hasBegun = false
-    @ObservationIgnored private var hasWaited = false
+    /// The piece that is said and not read yet: so long the line still rests, since then.
+    @ObservationIgnored private var awaited: (url: URL, left: Double, since: Double)?
+    @ObservationIgnored private var waiting: CallTimer?
+    /// One for which it took too long.
+    @ObservationIgnored private var late: URL?
     @ObservationIgnored private var hasRested = false
     @ObservationIgnored private var resting: CallTimer?
     @ObservationIgnored private var last: (place: Place, at: Double)?
@@ -64,13 +75,7 @@ final class ReplyLine {
 
     func follow(_ moment: Moment) {
         self.moment = moment
-        if moment.hasBegun, !hasBegun {
-            hasBegun = true
-            time.after(Self.firstWait) { [weak self] in
-                self?.hasWaited = true
-                self?.decide()
-            }
-        }
+        countWait(moment)
         if !moment.isOver {
             resting?.cancel()
             resting = nil
@@ -81,35 +86,75 @@ final class ReplyLine {
                 self?.decide()
             }
         }
-        readNext()
+        readCurrent()
         decide()
     }
 
-    /// A reply can be many minutes long: the piece that is said is read, then the one after
-    /// it, and only their points are kept.
-    private func readNext() {
-        guard !isReading, let moment else { return }
-        let needed = moment.urls.dropFirst(moment.current).prefix(2)
-        guard let url = needed.first(where: { pieces[$0] == nil && !failed.contains($0) }) else { return }
-        isReading = true
-        Task { [weak self, read] in
+    /// The page is gone, or something lies over it. `follow` goes on.
+    func leave() {
+        moment = nil
+        reading?.task.cancel()
+        waiting?.cancel()
+        waiting = nil
+        awaited = nil
+    }
+
+    private var current: URL? {
+        moment.flatMap { $0.urls.indices.contains($0.current) ? $0.urls[$0.current] : nil }
+    }
+
+    /// Only the piece that is said, and only once the player has all of it: a second look at
+    /// one that is still on its way would take the line from the player, and Loore would fall
+    /// silent. For the same reason it is broken off when the player goes on to another. Only
+    /// the points are kept, as a reply can be many minutes long.
+    private func readCurrent() {
+        let mayRead = moment?.mayRead == true
+        if let reading {
+            if reading.url != current || !mayRead { reading.task.cancel() }
+            return
+        }
+        guard mayRead, let url = current, pieces[url] == nil, !failed.contains(url) else { return }
+        reading = (url, Task { [weak self, read] in
             let points = await read(url)
             guard let self else { return }
-            if let points { pieces[url] = points } else { failed.insert(url) }
-            isReading = false
+            reading = nil
+            if let points { pieces[url] = points } else if !Task.isCancelled { failed.insert(url) }
             decide()
-            readNext()
+            readCurrent()
+        })
+    }
+
+    /// Counts how long the piece is heard without its points: not while it is paused or loads.
+    private func countWait(_ moment: Moment) {
+        let url = current.flatMap { moment.hasBegun && pieces[$0] == nil && late != $0 ? $0 : nil }
+        if awaited?.url != url {
+            waiting?.cancel()
+            waiting = nil
+            let isFirst = !moment.urls.contains { pieces[$0] != nil }
+            awaited = url.map { ($0, isFirst ? Self.firstWait : Self.laterWait, time.now) }
+        }
+        guard let awaited, moment.isHeard == (waiting == nil) else { return }
+        if moment.isHeard {
+            self.awaited?.since = time.now
+            waiting = time.after(awaited.left) { [weak self] in
+                self?.late = awaited.url
+                self?.decide()
+            }
+        } else {
+            self.awaited?.left -= time.now - awaited.since
+            waiting?.cancel()
+            waiting = nil
         }
     }
 
     /// The line rests until its points are there. The pulse and the bars stand there while a
-    /// piece is said that can't be read: a line that doesn't move while Loore speaks would be
-    /// wrong. So they do when the first piece is still being read after a moment.
+    /// piece is said that can't be read, or not in time: a line that doesn't move while Loore
+    /// speaks would be wrong.
     private func decide() {
-        guard let moment else { return }
-        let cantBeRead = moment.urls.indices.contains(moment.current) && failed.contains(moment.urls[moment.current])
-        let isLate = hasWaited && !moment.urls.contains { pieces[$0] != nil }
-        let shows = !hasRested && !cantBeRead && !isLate
+        guard moment != nil else { return }
+        let isRead = current.map { pieces[$0] != nil } ?? false
+        let cantBeRead = current.map(failed.contains) ?? false
+        let shows = !hasRested && (isRead || !cantBeRead && late != current)
         if isShown != shows { isShown = shows }
     }
 

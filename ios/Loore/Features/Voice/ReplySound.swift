@@ -30,12 +30,14 @@ private struct LiveReplySound: View {
 
     @State private var line: ReplyLine?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private var room: CGFloat { isLow ? 96 : EcgView.box.height }
 
     private var moment: ReplyLine.Moment {
         .init(urls: player.entries.map(\.url), current: player.currentIndex,
-              hasBegun: player.cumulativeTime > 0,
+              mayRead: player.restingIndex == player.currentIndex && scenePhase == .active,
+              hasBegun: player.cumulativeTime > 0, isHeard: player.isHeard,
               isOver: !player.isPlaying && player.totalDuration > 0 && player.cumulativeTime >= player.totalDuration)
     }
 
@@ -67,5 +69,8 @@ private struct LiveReplySound: View {
             self.line = line
             line.follow(moment)
         }
+        // Record was pressed, or another page lies over this one: nothing is read for nobody.
+        .onDisappear { line?.leave() }
+        .onAppear { line?.follow(moment) }
     }
 }
